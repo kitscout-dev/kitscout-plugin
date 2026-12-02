@@ -18,6 +18,8 @@ Before planning, check: do you know (a) the end result and (b) every system it t
 
 ## 2. Buy or build, then break it into steps
 - If an established product already does the whole job for this user's size (e.g. invoice capture apps for accounting, an ATS for hiring), say so in one line first, then give the build plan for those who want their own.
+- Built-in first: if an app the user already uses has a built-in feature for a step (Shopify order emails, Acuity reminders, Excel Power Query, a no-code app's native integration), that feature is the main pick for that step; name the setting or menu.
+- A user who shows they don't code (business owner, office staff, "not technical", lives in Excel or one app): keep the plan to their apps' built-in features and no-code services. Do not propose MCP servers, skills, plugins, Python or a Claude setup unless they ask; at most one closing line that an agent tool exists for one step, if it clearly saves work.
 - Write the job as 3-6 concrete steps (get data -> transform -> act -> report). Cover every source and system the user named (each named site, database, app); keep only steps the user needs.
 
 ## 3. Search KitScout per step
