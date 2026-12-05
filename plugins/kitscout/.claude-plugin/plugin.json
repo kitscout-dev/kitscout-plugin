@@ -1,7 +1,7 @@
 {
   "name": "kitscout",
-  "version": "1.6.0",
-  "description": "Before you build something new: researches first, weighs every route including not building at all, asks only what you alone know, then plans or builds the smallest version. Finds and verifies the right MCP server, skill or plugin for each step, and warns at session start when an installed tool fails to start, is archived, deprecated, abandoned or down.",
+  "version": "1.6.1",
+  "description": "Let your AI look beyond your question. Before you build something new, KitScout researches first, weighs every route including not building at all, and asks only what you alone know. It finds and verifies the right MCP server, skill or plugin for each step, and warns at session start when an installed tool fails to start, is archived, deprecated, abandoned or down.",
   "author": {
     "name": "KitScout",
     "email": "contact@kitscout.dev",

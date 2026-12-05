@@ -1,29 +1,23 @@
-# KitScout: check agent tools before you install them
+# KitScout: let your AI look beyond your question
 
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-dev.kitscout%2Fkitscout-17332D)](https://registry.modelcontextprotocol.io/v0/servers?search=dev.kitscout)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-E9B824)](#install)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-find--agent--tools-2F8A57)](plugins/kitscout/skills/find-agent-tools/SKILL.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4D6A86)](LICENSE)
 
-**The trust check between your agent and the tools it installs.** Your agent finds tools on the web. Some of them are deprecated, abandoned, unofficial copies, renamed or simply down. **KitScout checks every pick before it gets installed**, using an index of ~90,000 MCP servers, Agent Skills and Claude Code plugins (publisher identity, GitHub activity, a daily live check of every remote server) plus a live call at check time.
+**Let your AI look beyond your question.** You ask for what you already know of; KitScout makes your agent look further. Before it builds, it looks for an easier way first: a product that already does the job, a built-in feature, or ready-made tools. Then **it checks every tool before it gets installed**: deprecated, abandoned, unofficial copies, renamed or simply down. The checks use KitScout's index of MCP servers, Agent Skills and Claude Code plugins (publisher identity, GitHub activity, a daily live check of every remote server) plus a live call at check time.
 
 ![check_tools output: one tool to avoid, one caution with an official alternative, two ok](assets/check-tools-demo.png)
 
 ## Install
 
-**Claude Code plugin** (skills + MCP server + stack guard, recommended):
+**Claude Code** (skills + MCP server + stack guard):
 ```
 /plugin marketplace add kitscout-dev/kitscout-plugin
 /plugin install kitscout@kitscout
 ```
 
-**MCP server only** (free, no API key, read-only): `https://mcp.kitscout.dev/mcp`
-
-| Client | How |
-|---|---|
-| Claude Code | `claude mcp add --transport http kitscout https://mcp.kitscout.dev/mcp` |
-| Claude app / claude.ai | Settings → Connectors → Add custom connector → `https://mcp.kitscout.dev/mcp` |
-| Cursor, VS Code, Codex, others | add a remote (Streamable HTTP) MCP server with that URL. Step-by-step: https://kitscout.dev/mcp |
+**Other apps** (Claude app, Cursor, VS Code, Codex and any MCP client): add the remote MCP server `https://mcp.kitscout.dev/mcp`. Free, read-only, no API key. Step-by-step for each app: https://kitscout.dev/mcp
 
 **Skill only** (any agent that supports Agent Skills):
 ```
