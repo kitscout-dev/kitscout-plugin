@@ -1,13 +1,18 @@
 {
   "name": "kitscout",
-  "owner": { "name": "KitScout", "email": "contact@kitscout.dev" },
-  "metadata": { "description": "KitScout: find and verify MCP servers, Agent Skills and Claude Code plugins before you install them." },
+  "owner": {
+    "name": "KitScout",
+    "email": "contact@kitscout.dev"
+  },
+  "metadata": {
+    "description": "KitScout: find and verify MCP servers, Agent Skills and Claude Code plugins before you install them."
+  },
   "plugins": [
     {
       "name": "kitscout",
       "source": "./plugins/kitscout",
-      "description": "Verify agent tools before installing, find the right MCP server, skill or plugin for each step of a workflow, and get warned at session start when an installed tool fails to start, is archived, deprecated, abandoned or down.",
-      "version": "1.5.3",
+      "description": "Before you build something new: researches first, weighs every route including not building at all, asks only what you alone know, then plans or builds the smallest version. Finds and verifies the right MCP server, skill or plugin for each step, and warns at session start when an installed tool fails to start, is archived, deprecated, abandoned or down.",
+      "version": "1.6.0",
       "category": "development",
       "homepage": "https://kitscout.dev"
     }

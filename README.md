@@ -27,6 +27,7 @@
 
 **Skill only** (any agent that supports Agent Skills):
 ```
+npx skills add kitscout-dev/kitscout-plugin --skill before-you-build
 npx skills add kitscout-dev/kitscout-plugin --skill find-agent-tools
 ```
 
@@ -34,13 +35,19 @@ npx skills add kitscout-dev/kitscout-plugin --skill find-agent-tools
 
 Just ask your agent as usual:
 
-> "I want to build a program that makes YouTube Shorts and uploads them automatically. Where do I start?" (the skill splits the plan into steps and adds the ready-made tools that already do some of them)
+> "I want to build a program that makes YouTube Shorts and uploads them automatically. Where do I start?" (the skill looks for a route you did not ask about first, asks only what you alone know, then plans the steps with the ready-made tools that already do some of them)
 >
 > "I want a Slack message whenever a Jira issue is closed. Which tools should I use?"
 >
 > "Is `@modelcontextprotocol/server-postgres` still OK to install?"
 
-You never call KitScout's tools yourself: describe the goal and your agent searches and checks on its own. With the plugin, the `find-agent-tools` skill asks at most 2 short questions, and only about the job itself (what should come out, from where, to where, how often), never about your setup. When a fact about your setup decides between two approaches, it shows both in one line each. Then it plans the workflow and runs `check_tools` on every MCP server, skill or plugin it recommends. It prefers a plain script, the product's own API or an established service when those fit better than an MCP server.
+You never call KitScout's tools yourself: describe the goal and your agent searches and checks on its own.
+
+**Before you build (plugin 1.6+).** People can only ask for what they already know of, and an agent that answers the literal request stays inside that frame. When you ask to build or automate something new, the `before-you-build` skill researches first (at least one web search, plus KitScout for ready-made parts) and weighs routes that differ in kind: imitate the clicks, use the data behind them, use the official API or a built-in feature, or don't build at all because a product or something you already have does it. It argues against its own pick, then asks only what you alone know and what is costly to get wrong (at most 3 short multiple-choice questions, before it writes the plan or code), then plans or builds the smallest version and lists the assumptions it made. It stays out of ordinary changes in an existing codebase, typo fixes and small edits. In blind tests while it was developed (three rounds, 48 build requests written by a non-Claude model, simulated users, Claude judge), its answers won 31 times against the previous version's 7, with 10 ties.
+
+**`find-agent-tools`** finds the parts: for each step it searches KitScout and runs `check_tools` on every MCP server, skill or plugin before naming it. Ask it about one tool ("is X still OK to install?") and it answers in a few lines.
+
+**What leaves your machine**: the skills send KitScout (`mcp.kitscout.dev`) short search queries made of product and action words (such as `youtube upload`) and the names of tools to check. They are written never to include names of your internal systems, people, customers or secrets. Web searches go through your agent's own search tool. [Privacy policy](https://kitscout.dev/privacy).
 
 ## Stack guard: warned when an installed tool breaks (plugin 1.1+)
 
