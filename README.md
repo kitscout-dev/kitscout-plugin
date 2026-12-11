@@ -1,11 +1,11 @@
-# KitScout: let your AI look beyond your question
+# KitScout: let AI look beyond the question
 
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-dev.kitscout%2Fkitscout-17332D)](https://registry.modelcontextprotocol.io/v0/servers?search=dev.kitscout)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-E9B824)](#install)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-find--agent--tools-2F8A57)](plugins/kitscout/skills/find-agent-tools/SKILL.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4D6A86)](LICENSE)
 
-**Let your AI look beyond your question.** You ask for what you already know of; KitScout makes your agent look further. Before it builds, it looks for an easier way first: a product that already does the job, a built-in feature, or ready-made tools. Then **it checks every tool before it gets installed**: deprecated, abandoned, unofficial copies, renamed or simply down. The checks use KitScout's index of MCP servers, Agent Skills and Claude Code plugins (publisher identity, GitHub activity, a daily live check of every remote server) plus a live call at check time.
+**Let AI look beyond the question.** You ask for what you already know of; KitScout makes your agent look further. Before it builds, it looks for an easier way first: a product that already does the job, a built-in feature, or ready-made tools. Then **it checks every tool before it gets installed**: deprecated, abandoned, unofficial copies, renamed or simply down. The checks use KitScout's index of MCP servers, Agent Skills and Claude Code plugins (publisher identity, GitHub activity, a daily live check of every remote server) plus a live call at check time.
 
 ![check_tools output: one tool to avoid, one caution with an official alternative, two ok](assets/check-tools-demo.png)
 

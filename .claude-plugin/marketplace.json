@@ -5,14 +5,14 @@
     "email": "contact@kitscout.dev"
   },
   "metadata": {
-    "description": "KitScout: let your AI look beyond your question. Find and verify MCP servers, Agent Skills and Claude Code plugins before you install them."
+    "description": "KitScout: let AI look beyond the question. It finds the right MCP server, Agent Skill or plugin for the job in front of it, and checks it before you install."
   },
   "plugins": [
     {
       "name": "kitscout",
       "source": "./plugins/kitscout",
-      "description": "Let your AI look beyond your question. Before you build something new, KitScout researches first, weighs every route including not building at all, and asks only what you alone know. It finds and verifies the right MCP server, skill or plugin for each step, and warns at session start when an installed tool fails to start, is archived, deprecated, abandoned or down.",
-      "version": "1.7.0",
+      "description": "Let AI look beyond the question. Before you build something new, KitScout researches first, weighs every route including not building at all, and asks only what you alone know. It finds and verifies the right MCP server, skill or plugin for each step, and warns at session start when an installed tool fails to start, is archived, deprecated, abandoned or down.",
+      "version": "1.7.1",
       "category": "development",
       "homepage": "https://kitscout.dev"
     }
