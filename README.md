@@ -49,6 +49,10 @@ Tools you already installed change under you: makers archive or deprecate them, 
 
 > KitScout: 2 of your 6 agent tools need attention: old-postgres (fails to start on this machine), ...
 
+When nothing is wrong it still says so in one line (plugin 1.7+), so you can see it is running:
+
+> KitScout is on: 6 agent tools checked, no problems found.
+
 - **On your machine**: `claude mcp list` - does each server actually start here?
 - **From KitScout's daily data**: archived repo, npm deprecation, no code changes for a year or more, remote server down in our daily check.
 - Runs in the background at most once a day per project (the session-start hook itself returns instantly). Ask Claude *"KitScout stack report"* for details and replacements; it never installs or removes anything without your OK.

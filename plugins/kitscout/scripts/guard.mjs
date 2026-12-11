@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 
-const VERSION = "1.2.0", API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
+const VERSION = "1.3.0", API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
 const DIR = path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json");
 // project-scoped MCP servers differ per project: one result file per project directory
 const PROJECT = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -51,6 +51,16 @@ export function idOf(target) {
   }
   return null;  // a local script path: nothing public to look up
 }
+// Same remote server connected twice (say, by a plugin and by an app connector)? Compared on this machine only: a hash of the address
+// with its query (two projects of one service differ there), minus tracking parameters. Never sent anywhere.
+export function sameKey(target) {
+  try {
+    const x = new URL(String(target || "").trim().split(/\s+/)[0]);
+    if (!/^https?:$/.test(x.protocol)) return null;
+    const q = [...x.searchParams].filter(([k]) => !/^(via|utm_.*)$/i.test(k)).map(([k, v]) => k + "=" + v).sort().join("&");
+    return createHash("sha1").update(x.host.toLowerCase() + x.pathname.replace(/\/+$/, "") + "?" + q).digest("hex").slice(0, 12);
+  } catch { return null; }
+}
 
 // ---------- collect: what is installed + does it start on this machine
 function claudeMcpList() {
@@ -60,7 +70,8 @@ function claudeMcpList() {
     const m = line.match(/^(.+?): (\S.*?) - ([✔✓✗✘×⚠!].*)$/u);
     if (!m) continue;
     const st = m[3], status = /connected/i.test(st) && !/fail|not/i.test(st) ? "ok" : /auth/i.test(st) ? "auth" : "fail";
-    rows.push({ name: m[1].trim(), kind: "mcp", id: idOf(m[2].replace(/\s*\((HTTP|SSE|stdio)\)\s*$/i, "")), local: status });
+    const target = m[2].replace(/\s*\((HTTP|SSE|stdio)\)\s*$/i, "");
+    rows.push({ name: m[1].trim(), kind: "mcp", id: idOf(target), same: sameKey(target), local: status });
   }
   return rows;
 }
@@ -99,14 +110,22 @@ async function refresh() {
 }
 
 const flagged = c => ((c && c.tools) || []).filter(t => t.verdict === "problem" || t.verdict === "avoid" || t.verdict === "caution");
+// servers connected more than once: not a fault and nothing to fix; a fact for the report only (operator 2026-12-10: no start-line note)
+export function dupes(c) {
+  const g = {};
+  for (const t of (c && c.tools) || []) if (t.kind === "mcp" && t.same && t.local !== "fail") (g[t.same] ||= []).push(t);
+  return Object.values(g).filter(a => a.length > 1).map(a => ({ id: a[0].id, names: a.map(t => t.name) }));
+}
+const dupLine = d => `${d.names.join(" and ")} are the same server${d.id ? " (" + d.id + ")" : ""}, connected ${d.names.length === 2 ? "twice" : d.names.length + " times"}`;
 function line(t) { return `- ${t.name} [${t.verdict}]: ${t.issues.join("; ")}${t.page ? " (" + t.page + ")" : ""}`; }
 
 function report(c) {
   if (!c || !c.tools) return "KitScout has not checked your tools yet. It runs in the background at the start of a Claude Code session.";
-  const f = flagged(c), when = new Date(c.at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  const f = flagged(c), d = dupes(c), when = new Date(c.at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
   return [`KitScout stack check (${when}): ${c.tools.length} tools (${c.tools.filter(t => t.kind === "mcp").length} MCP servers, ${c.tools.filter(t => t.kind === "plugin").length} plugins), ${f.length} need attention.`,
     ...f.map(line),
     ...c.tools.filter(t => !f.includes(t)).map(t => `- ${t.name} [${t.verdict === "unknown" ? (t.known ? "ok" : "not in KitScout") : t.verdict}]`),
+    ...(d.length ? ["Connected more than once (works fine; listed for information):", ...d.map(x => "- " + dupLine(x))] : []),
     "For alternatives to a flagged tool, use the KitScout check_tools MCP tool with its package id or URL."].join("\n");
 }
 
@@ -114,21 +133,25 @@ function hook() {
   // a stable copy for the check-my-stack skill and other agents (plugin cache paths change with every version)
   try { fs.mkdirSync(DIR, { recursive: true }); fs.copyFileSync(fileURLToPath(import.meta.url), path.join(DIR, "guard.mjs")); } catch {}
   const c = read(CACHE), now = Date.now();
-  const stale = !c || !c.at || now - c.at > REFRESH_MS, busy = c && c.refreshing && now - c.refreshing < 600e3;
+  const stale = !c || !c.at || now - c.at > REFRESH_MS || c.version !== VERSION, busy = c && c.refreshing && now - c.refreshing < 600e3;
   if (stale && !busy) {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--refresh"], { cwd: PROJECT, env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT }, detached: true, stdio: "ignore", windowsHide: true });
     child.unref();
   }
   const out = {};
   if (c && c.at) {
-    const f = flagged(c);
+    const f = flagged(c), n = c.tools.length;
     if (f.length && now - (c.shown || 0) > NAG_MS) {
-      out.systemMessage = `KitScout: ${f.length} of your ${c.tools.length} agent tools need attention: ` + f.slice(0, 3).map(t => `${t.name} (${t.issues[0] || t.verdict})`).join(", ") + (f.length > 3 ? ", ..." : "") + ". Ask Claude for the KitScout stack report.";
+      out.systemMessage = `KitScout: ${f.length} of your ${n} agent tools need attention: ` + f.slice(0, 3).map(t => `${t.name} (${t.issues[0] || t.verdict})`).join(", ") + (f.length > 3 ? ", ..." : "") + ". Ask Claude for the KitScout stack report.";
       write(CACHE, { ...c, shown: now });
+    } else if (!f.length && n) {
+      // nothing wrong is also worth one line: otherwise an installed plugin looks the same as one that is not running
+      const old = now - c.at > 36 * 3600e3 ? ` (last check ${new Date(c.at).toISOString().slice(0, 10)})` : "";
+      out.systemMessage = `KitScout is on: ${n} agent tool${n === 1 ? "" : "s"} checked${old}, no problems found.`;
     }
     if (f.length) out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: "KitScout stack guard found issues with installed agent tools (mention them only if relevant to the user's task or if asked):\n" + f.map(line).join("\n") };
   } else if (!c) {
-    out.systemMessage = "KitScout is checking your installed agent tools in the background; you'll see a note here if any of them is failing, abandoned or deprecated.";
+    out.systemMessage = "KitScout is on and checking your installed agent tools in the background; from the next session you'll see the result here.";
   }
   if (Object.keys(out).length) process.stdout.write(JSON.stringify(out));
 }

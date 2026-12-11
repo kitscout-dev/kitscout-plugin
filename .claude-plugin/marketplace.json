@@ -12,7 +12,7 @@
       "name": "kitscout",
       "source": "./plugins/kitscout",
       "description": "Let your AI look beyond your question. Before you build something new, KitScout researches first, weighs every route including not building at all, and asks only what you alone know. It finds and verifies the right MCP server, skill or plugin for each step, and warns at session start when an installed tool fails to start, is archived, deprecated, abandoned or down.",
-      "version": "1.6.1",
+      "version": "1.7.0",
       "category": "development",
       "homepage": "https://kitscout.dev"
     }

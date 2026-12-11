@@ -1,5 +1,5 @@
 {
-  "description": "KitScout stack guard: at session start, shows installed agent tools that fail to start, are archived, deprecated, abandoned or down (refreshes in the background at most once a day).",
+  "description": "KitScout stack guard: at session start, says in one line that KitScout is on and how many installed agent tools it checked, and shows the ones that fail to start, are archived, deprecated, abandoned or down (refreshes in the background at most once a day).",
   "hooks": {
     "SessionStart": [
       { "matcher": "startup", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\"", "timeout": 15 } ] }

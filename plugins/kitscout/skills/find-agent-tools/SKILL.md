@@ -25,7 +25,10 @@ If the user only asks whether a named tool is OK, or which tool fits one product
 - When the plan picks 2 or more agent tools, end with one copyable "Set it all up" block for the user's client: Claude Code = one line per tool (`claude mcp add --transport http <name> <url>`, `claude mcp add <name> -- npx -y <package>`, `claude plugin install <plugin>@<marketplace>`, preceded by `claude plugin marketplace add <owner/repo>` when the marketplace is not the official one, `npx skills add <owner/repo> --skill <name>`); other clients = one `mcpServers` JSON snippet. Only tools that passed `check_tools` and have an install line from KitScout (the others stay as repo links in their step); no secrets (write `<YOUR_KEY>` where a key is needed).
 - Under the block, one line with the context cost: add up the `context_tokens` that `search_tools` returned for the picked tools ("Always-on context: about 2,300 tokens per conversation"). Picks with no `context_tokens` (most MCP servers) are named as not measured; never present a partial sum as the total. If one pick costs far more than an equal alternative, say so in its step.
 
-One main pick per step, at most one alternative with when to choose it. Mention the check once: "Tools checked with KitScout (maker, maintenance, live status; not a security review)." Do not list KitScout itself as a pick.
+One main pick per step, at most one alternative with when to choose it. Do not list KitScout itself as a pick.
+
+## Say what KitScout did
+End every answer that used KitScout, short ones too, with one short line the user can see: "Found with KitScout." when it searched, "Checked with KitScout." when it only checked tools the user named. Nothing more on that line, and no line if KitScout was not called. Without it the user cannot tell the plugin worked. In a plan that picks tools, say once near them: "Tools checked with KitScout (maker, maintenance, live status; not a security review)."
 
 If the kitscout MCP server is not connected, call it over HTTP, no key:
 `curl -s https://mcp.kitscout.dev/mcp -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_tools","arguments":{"query":"sap gui scripting"}}}'`
