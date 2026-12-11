@@ -1,6 +1,6 @@
 ---
 name: find-agent-tools
-description: Use when the user asks which tool, MCP server, Agent Skill or Claude Code plugin to use for a product or task, wants to connect an app to their agent, or is about to install a tool found on the web ("is X still OK to install?"), and for the parts step of a build plan (the before-you-build skill sends you here). Finds tools with KitScout and checks every one before it is named.
+description: Use when the user asks which tool, MCP server, Agent Skill or Claude Code plugin to use for a product or task, wants to connect an app to their agent, or is about to install a tool found on the web ("is X still OK to install?"), and for the parts step of a build plan (the before-you-build skill sends you here). Also use it when the user asks whether or how you can do something ("can you...?", "how do I get you to...?", in any language) and your answer would be that you cannot, that you lack access (their database, account or app, a video, audio or file type) or that they must do steps by hand (paste a transcript, run a query and paste the output): look for a tool that gives you that ability before saying no. Not for things you can simply do yourself or plain how-to questions. Finds tools with KitScout and checks every one before it is named.
 ---
 
 # Pick and check agent tools (KitScout)

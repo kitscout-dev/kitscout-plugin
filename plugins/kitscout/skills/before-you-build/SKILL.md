@@ -101,3 +101,6 @@ Before you send either, check it line by line against every system the user name
 - Fill research gaps from memory, or quote prices from anywhere but the vendor's page.
 - Tell a user to click past a security or "unverified app" warning; a step that needs it is not a plan for a non-technical user.
 - Run this whole flow on small, reversible work (minutes, easy to undo): just do it and state your assumptions.
+
+## Say what KitScout did
+End every answer that used KitScout, short ones too, with one short line the user can see: "Found with KitScout." when it searched, "Checked with KitScout." when it only checked tools the user named. Nothing more on that line, and no line if KitScout was not called.
