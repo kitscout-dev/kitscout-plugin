@@ -4,17 +4,24 @@
 //   node guard.mjs --refresh  background: `claude mcp list` (does each server start HERE?) + KitScout daily data (archived, deprecated,
 //                             abandoned, remote down) -> ~/.kitscout/stack.json
 //   node guard.mjs --report   full report as text (used by the check-my-stack skill)
+//   node guard.mjs --link     prints the page where the signed-in user connects this computer to their KitScout account (connect-account skill)
+//   node guard.mjs --unlink   forgets the account on this computer
+//   node guard.mjs --count    PostToolUse hook (MCP tools and skills only): adds one line "day, tool name" to a local file, and only when
+//                             the user turned use counting on in their account settings
 // Privacy: only public ids leave this machine (npm/pypi/docker package names, server URLs without query strings or secret-looking
 // path parts, plugin names). Never env vars, headers, arguments or file contents. Policy: https://kitscout.dev/privacy
+// With a connected account (off unless the user connects one): the same public ids go to that account once a day, and, if the user turned
+// counting on, calls per tool per day. Tool names and counts only: never arguments, results or conversation text.
 import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
-const VERSION = "1.3.0", API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
-const DIR = path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json");
+const VERSION = "1.4.0", API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
+const ACCOUNT = process.env.KITSCOUT_ACCOUNT_URL || "https://auth.kitscout.dev";  // the env var is for tests only
+const DIR = process.env.KITSCOUT_DIR || path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json"), USE = path.join(DIR, "use.log");
 // project-scoped MCP servers differ per project: one result file per project directory
 const PROJECT = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const CACHE = path.join(DIR, "stack-" + createHash("sha1").update(path.resolve(PROJECT).toLowerCase()).digest("hex").slice(0, 12) + ".json");
@@ -85,6 +92,48 @@ async function post(p, body) {
   return r.status === 204 ? null : r.json();
 }
 
+// ---------- account (optional): this computer's key, the daily sync, the use counter
+const sha256 = x => createHash("sha256").update(x).digest("hex");
+const norm = x => String(x || "").replace(/[^A-Za-z0-9]/g, "_");  // Claude Code names an MCP tool mcp__<server name with _ for other characters>__<tool>
+function link() {
+  const conf = read(CONF) || {};
+  if (!/^[0-9a-f]{64}$/.test(conf.device || "")) { conf.device = randomBytes(32).toString("hex"); conf.linked = false; write(CONF, conf); }  // stays on this computer
+  process.stdout.write(`Open this page, sign in and press "Connect this computer":\n${ACCOUNT}/link?d=${sha256(conf.device)}\nThen run: node "${fileURLToPath(import.meta.url)}" --refresh\n` + (conf.linked ? "(This computer is already connected; the page can be used to connect it again.)\n" : ""));
+}
+function count() {  // must stay fast and silent: it runs after every MCP tool or skill call
+  const conf = read(CONF) || {};
+  if (!conf.count_use || !conf.linked) return;
+  const inp = JSON.parse(fs.readFileSync(0, "utf8")), n = String(inp.tool_name || "");
+  let key = null;
+  if (n.startsWith("mcp__")) key = "mcp:" + norm(n.slice(5).split("__")[0]);
+  else if (n === "Skill") { const sk = String((inp.tool_input || {}).skill || ""); if (sk.includes(":")) key = "plugin:" + sk.split(":")[0]; }  // a plugin's skill; the user's own skills are not counted
+  if (key && key.length <= 120) fs.appendFileSync(USE, new Date().toISOString().slice(0, 10) + "\t" + key + "\n");
+}
+function takeUse(tools) {  // the counter file -> [{tool: public id, day, calls}]; lines for tools without a public id are dropped
+  const tmp = USE + "." + process.pid;
+  try { fs.renameSync(USE, tmp); } catch { return { use: [], tmp: null }; }
+  const byName = {};
+  for (const t of tools) { if (!t.id) continue; if (t.kind === "mcp") byName["mcp:" + norm(t.name)] = t.id; else if (t.kind === "plugin") byName["plugin:" + t.name.split("@")[0]] = t.id; }
+  const sum = {};
+  for (const ln of fs.readFileSync(tmp, "utf8").split("\n")) { const [day, key] = ln.split("\t"); const id = byName[key]; if (id && /^\d{4}-\d\d-\d\d$/.test(day)) sum[day + "\t" + id] = (sum[day + "\t" + id] || 0) + 1; }
+  return { use: Object.entries(sum).map(([k, calls]) => ({ day: k.split("\t")[0], tool: k.split("\t")[1], calls })), tmp };
+}
+async function syncAccount(tools) {
+  const conf = read(CONF) || {};
+  if (!/^[0-9a-f]{64}$/.test(conf.device || "")) return;
+  const { use, tmp } = conf.count_use ? takeUse(tools) : { use: [], tmp: null };
+  let r = null, status = 0;
+  try {
+    const res = await fetch(ACCOUNT + "/api/sync", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + conf.device },
+      body: JSON.stringify({ app: "Claude Code", client: CLIENT, tools: tools.filter(t => t.id).map(t => ({ id: t.id, kind: t.kind })), use }), signal: AbortSignal.timeout(30000) });
+    status = res.status; r = await res.json().catch(() => null);
+  } catch {}
+  if (tmp) { try { if (!(r && r.ok)) fs.appendFileSync(USE, fs.readFileSync(tmp, "utf8")); fs.unlinkSync(tmp); } catch {} }  // not sent = counted again next time
+  const now = read(CONF) || {};
+  if (r && r.ok) write(CONF, { ...now, linked: true, count_use: !!r.count_use, synced: Date.now() });
+  else if (status === 401) { write(CONF, { ...now, linked: false, count_use: false }); try { fs.unlinkSync(USE); } catch {} }  // not connected (yet), or disconnected on the web
+}
+
 async function refresh() {
   const prev = read(CACHE) || {};
   write(CACHE, { ...prev, refreshing: Date.now() });
@@ -107,6 +156,7 @@ async function refresh() {
     if (results.length) await post("/health", { results, client: CLIENT }).catch(() => {});
   }
   write(CACHE, { at: Date.now(), version: VERSION, tools, shown: prev.shown || 0 });
+  await syncAccount(tools).catch(() => {});
 }
 
 const flagged = c => ((c && c.tools) || []).filter(t => t.verdict === "problem" || t.verdict === "avoid" || t.verdict === "caution");
@@ -161,5 +211,8 @@ const arg = process.argv[2];
 if (!isMain) { /* imported (tests) */ }
 else if (arg === "--refresh") await refresh().catch(() => {});
 else if (arg === "--report") process.stdout.write(report(read(CACHE)) + "\n");
+else if (arg === "--count") { try { count(); } catch {} }
+else if (arg === "--link") link();
+else if (arg === "--unlink") { const c = read(CONF) || {}; delete c.device; write(CONF, { ...c, linked: false, count_use: false }); try { fs.unlinkSync(USE); } catch {} process.stdout.write("KitScout: this computer is no longer connected to an account. To remove it from the account too: https://auth.kitscout.dev/account/settings\n"); }
 else if (arg === "--share-health") { const v = process.argv[3] !== "off"; write(CONF, { ...(read(CONF) || {}), share_health: v }); process.stdout.write(`KitScout anonymous health sharing: ${v ? "on" : "off"}\n`); }
 else { try { hook(); } catch {} }

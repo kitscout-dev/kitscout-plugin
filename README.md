@@ -57,6 +57,7 @@ When nothing is wrong it still says so in one line (plugin 1.7+), so you can see
 - **From KitScout's daily data**: archived repo, npm deprecation, no code changes for a year or more, remote server down in our daily check.
 - Runs in the background at most once a day per project (the session-start hook itself returns instantly). Ask Claude *"KitScout stack report"* for details and replacements; it never installs or removes anything without your OK.
 - **Privacy**: only public ids leave your machine (npm/PyPI/Docker package names, server URLs without query strings or secret-looking path parts, plugin names). Never env vars, arguments, keys or files. Anonymous "did it start" sharing helps everyone see broken tools; it is **off** unless you ask Claude to turn it on.
+- **Account (optional, plugin 1.8+; sign-in is not open to everyone yet)**: say "connect KitScout to my account" and approve this computer on the page it shows. The same public ids then go to your account once a day, so your My tools page shows what is really installed here. Only if you turn on "Count tool use" in your account settings, the plugin also counts how often Claude Code calls each MCP server and plugin: tool names and counts per day, never arguments, results or conversation text. Disconnect any time (`node ~/.kitscout/guard.mjs --unlink`, or in your account settings).
 - Needs Node.js (most MCP setups already have it).
 
 ## What `check_tools` looks at
@@ -90,7 +91,7 @@ You can also browse the whole index at **https://kitscout.dev**.
 
 ## Privacy
 
-The MCP server keeps a log of calls (time to the minute, country code, client app name, what you searched or checked, and the results) to learn which tools agents need. The stack guard sends public tool ids only, logged the same way. No IP addresses, accounts, headers or file contents. Policy: https://kitscout.dev/privacy
+The MCP server keeps a log of calls (time to the minute, country code, client app name, what you searched or checked, and the results) to learn which tools agents need. The stack guard sends public tool ids only, logged the same way. No IP addresses, accounts, headers or file contents. Policy: https://kitscout.dev/privacy With a connected account (optional), the installed-tool ids, and use counts if you turned them on, are stored under that account until you disconnect the computer or delete the account.
 
 ## Links
 
