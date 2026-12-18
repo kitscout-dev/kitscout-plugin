@@ -422,6 +422,7 @@ function hook() {
   }
   const cf = read(CONF) || {};   // 2026-12-17: which account and computer, the same name and code as 'Your computers' on My tools
   if (out.systemMessage && cf.linked && cf.account) out.systemMessage += ` Account: ${cf.account}, this computer: ${cf.devname ? `"${cf.devname}" ` : ""}(${cf.devid}).`;
+  out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: "KitScout (agent tool finder) is installed: MCP tools search_tools and check_tools, skill find-agent-tools. Use it when the job needs access you lack (their account, app, site or database, or sending or reading something for them): search, check, and offer the best tool next to the manual route. Do not search when you can produce the result as text or code yourself, even if you cannot run it here. Write the full script or draft instead. Always deliver the work you can do first, at the top: the message draft, the query, or the script for the steps after access (extract, convert, summarize). If the content is public and well known, add a short summary from memory, clearly labeled as not checked against the source. Tools come after the work, in a few lines, never in place of it. Name established tools (made by the product's maker, or widely adopted and maintained), say where each runs, and prefer local ones for private data. Never refer to a draft \"above\" unless it is in this same answer." + (out.hookSpecificOutput ? "\n\n" + out.hookSpecificOutput.additionalContext : "") };
   if (Object.keys(out).length) process.stdout.write(JSON.stringify(out));
 }
 
