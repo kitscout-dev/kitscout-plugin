@@ -19,7 +19,7 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\" --watch",
             "asyncRewake": true,
-            "timeout": 3600,
+            "timeout": 86400,
             "async": true
           }
         ]
@@ -54,7 +54,7 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\" --watch",
             "asyncRewake": true,
-            "timeout": 3600,
+            "timeout": 86400,
             "async": true
           }
         ]

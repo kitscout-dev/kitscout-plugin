@@ -6,9 +6,9 @@
 //   node guard.mjs --report   full report as text (used by the check-my-stack skill)
 //   node guard.mjs --link     prints the page where the signed-in user connects this computer to their KitScout account (connect-account skill)
 //   node guard.mjs --unlink   forgets the account on this computer
-//   node guard.mjs --watch    background hook (asyncRewake) while Claude Code is in use (55 min at most, under the 1 h hook limit; then --keep goes on), connected accounts only: every 15 seconds asks
+//   node guard.mjs --watch    background hook (asyncRewake) while Claude Code is open (a day at most, under the hook's 86400 s timeout; then --keep goes on), connected accounts only: every 15 seconds asks
 //                             the account whether the person pressed 'Remove from computer' on kitscout.dev; if so it wakes Claude, which
-//                             asks the person. One watcher per computer; it ends after about 55 minutes and the next turn starts it again.
+//                             asks the person, even when the window has sat idle for hours. One watcher per computer; it stops as soon as its own Claude Code closes.
 //   node guard.mjs --keep PID  started by --watch when it ends: while that Claude Code (PID) stays open, every 15 seconds asks the account server
 //                             for a Refresh and runs it (no question needed); Remove / Install requests wait for --prompt or the next --watch
 //   node guard.mjs --prompt   UserPromptSubmit hook, connected accounts only: requests waiting on kitscout.dev are put before Claude with the
@@ -204,9 +204,13 @@ async function watch() {
   if (!(read(CONF) || {}).linked) return 0;
   // nobody to ask in a headless run (claude -p, the SDK): 2026-12-17 a linked computer's `claude -p` waited for this loop (up to 55 min)
   if (headless()) return 0;
-  const self = fileURLToPath(import.meta.url), end = Date.now() + 55 * 60e3;
+  // 1.9.1: a day at most (hook timeout 86400 s; 12-18 trial: an idle window was woken 65 min after its last turn), and it stops when its own
+  // Claude Code closes (before 1.9.1 the loop outlived a closed window); when that process cannot be found, 55 min as before
+  const self = fileURLToPath(import.meta.url), cp = claudePid(), end = Date.now() + (cp ? 24 * 60 - 5 : 55) * 60e3;
+  const drop = () => { try { if ((read(LOCK) || {}).pid === me) fs.unlinkSync(LOCK); } catch {} };
   while (Date.now() < end) {
     if (alive()) return 0;
+    if (cp && !running(cp)) { drop(); return 0; }   // its Claude Code closed: nobody left to wake
     write(LOCK, { pid: me, beat: Date.now() });
     const r = await reqPost({}), conf = read(CONF) || {};
     remember(r);
@@ -216,11 +220,11 @@ async function watch() {
     if (msg) { try { fs.unlinkSync(LOCK); } catch {} process.stderr.write(msg); return 2; }   // asyncRewake: wakes Claude, even when the session is idle
     await sleep(15e3);   // 2026-12-17 operator: a minute felt slow after pressing the button; 15 s
   }
-  // 55 min without a request (operator 12-17: a Refresh pressed while Claude Code sat open but idle waited for a typed message): --keep goes on
-  // outside the hook while this Claude Code stays open, so a Refresh still runs and My tools can tell "open" from "closed"
-  const cp = (read(LOCK) || {}).pid === me ? claudePid() : 0;
-  if (cp) { try { spawn(process.execPath, [self, "--keep", String(cp)], { cwd: PROJECT, env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT }, detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch {} }
-  try { if ((read(LOCK) || {}).pid === me) fs.unlinkSync(LOCK); } catch {}
+  // the time ran out without a request (operator 12-17: a Refresh pressed while Claude Code sat open but idle waited for a typed message): --keep
+  // goes on outside the hook while this Claude Code stays open, so a Refresh still runs and My tools can tell "open" from "closed"
+  const kp = (read(LOCK) || {}).pid === me ? (cp || claudePid()) : 0;
+  if (kp && running(kp)) { try { spawn(process.execPath, [self, "--keep", String(kp)], { cwd: PROJECT, env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT }, detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch {} }
+  drop();
   return 0;
 }
 async function keep(cp) {   // see the header: Refresh only; ends when that Claude Code closes, a watcher takes over, or after 24 h
