@@ -6,20 +6,30 @@
 //   node guard.mjs --report   full report as text (used by the check-my-stack skill)
 //   node guard.mjs --link     prints the page where the signed-in user connects this computer to their KitScout account (connect-account skill)
 //   node guard.mjs --unlink   forgets the account on this computer
+//   node guard.mjs --watch    background hook (asyncRewake) while Claude Code is in use (55 min at most, under the 1 h hook limit; then --keep goes on), connected accounts only: every 15 seconds asks
+//                             the account whether the person pressed 'Remove from computer' on kitscout.dev; if so it wakes Claude, which
+//                             asks the person. One watcher per computer; it ends after about 55 minutes and the next turn starts it again.
+//   node guard.mjs --keep PID  started by --watch when it ends: while that Claude Code (PID) stays open, every 15 seconds asks the account server
+//                             for a Refresh and runs it (no question needed); Remove / Install requests wait for --prompt or the next --watch
+//   node guard.mjs --prompt   UserPromptSubmit hook, connected accounts only: requests waiting on kitscout.dev are put before Claude with the
+//                             message just sent, so Claude asks about them in that same answer
+//   node guard.mjs --answer   hook after AskUserQuestion: acts on the person's Remove / Keep answer to a question KitScout asked for
+//   node guard.mjs --remove <id> / --decline <id>   what Claude runs instead when it could not use AskUserQuestion (remove only on a yes)
+//   node guard.mjs --install <id> / --not-now <id>  the same for 'Install on my computer' reservations made on kitscout.dev (install only on a yes)
 //   node guard.mjs --count    PostToolUse hook (MCP tools and skills only): adds one line "day, tool name" to a local file, and only when
 //                             the user turned use counting on in their account settings
 // Privacy: only public ids leave this machine (npm/pypi/docker package names, server URLs without query strings or secret-looking
 // path parts, plugin names). Never env vars, headers, arguments or file contents. Policy: https://kitscout.dev/privacy
 // With a connected account (off unless the user connects one): the same public ids go to that account once a day, and, if the user turned
 // counting on, calls per tool per day. Tool names and counts only: never arguments, results or conversation text.
-import { spawn, execSync } from "node:child_process";
+import { spawn, execSync, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 
-const VERSION = "1.4.0", API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
+const VERSION = "1.5.0", API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
 const ACCOUNT = process.env.KITSCOUT_ACCOUNT_URL || "https://auth.kitscout.dev";  // the env var is for tests only
 const DIR = process.env.KITSCOUT_DIR || path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json"), USE = path.join(DIR, "use.log");
 // project-scoped MCP servers differ per project: one result file per project directory
@@ -118,6 +128,12 @@ function takeUse(tools) {  // the counter file -> [{tool: public id, day, calls}
   for (const ln of fs.readFileSync(tmp, "utf8").split("\n")) { const [day, key] = ln.split("\t"); const id = byName[key]; if (id && /^\d{4}-\d\d-\d\d$/.test(day)) sum[day + "\t" + id] = (sum[day + "\t" + id] || 0) + 1; }
   return { use: Object.entries(sum).map(([k, calls]) => ({ day: k.split("\t")[0], tool: k.split("\t")[1], calls })), tmp };
 }
+// which account and computer the account server says this is (2026-12-17): shown at session start, same name and code as My tools
+function remember(r) {
+  if (!r || !r.ok || typeof r.account !== "string") return;
+  const d = r.device || {}, c = read(CONF) || {}, next = { account: r.account.slice(0, 80), devid: String(d.id || "").slice(0, 8), devname: String(d.name || "").slice(0, 40) };
+  if (c.account !== next.account || c.devid !== next.devid || c.devname !== next.devname) write(CONF, { ...c, ...next });
+}
 async function syncAccount(tools) {
   const conf = read(CONF) || {};
   if (!/^[0-9a-f]{64}$/.test(conf.device || "")) return;
@@ -130,8 +146,205 @@ async function syncAccount(tools) {
   } catch {}
   if (tmp) { try { if (!(r && r.ok)) fs.appendFileSync(USE, fs.readFileSync(tmp, "utf8")); fs.unlinkSync(tmp); } catch {} }  // not sent = counted again next time
   const now = read(CONF) || {};
-  if (r && r.ok) write(CONF, { ...now, linked: true, count_use: !!r.count_use, synced: Date.now() });
+  if (r && r.ok) { write(CONF, { ...now, linked: true, count_use: !!r.count_use, synced: Date.now() }); remember(r); }
   else if (status === 401) { write(CONF, { ...now, linked: false, count_use: false }); try { fs.unlinkSync(USE); } catch {} }  // not connected (yet), or disconnected on the web
+}
+
+// ---------- 'Remove from computer' (A20): the web leaves a request; this computer asks the person; nothing is removed without their yes
+// The person's answer to Claude's question (AskUserQuestion) is read by the --answer hook, which removes the tool itself: one click, no
+// second permission prompt. Only tools the person asked for on kitscout.dev are ever acted on.
+const LOCK = path.join(DIR, "watch.lock"), ASKED = path.join(DIR, "asked.json");
+const question = q => `Remove ${q.name || q.tool} from this computer?`;
+async function reqPost(body, wait = 15000) {   // -> {ok, remove: [{tool, name, asked}]} or null; 401 = this computer is no longer connected
+  const conf = read(CONF) || {};
+  if (!conf.linked || !/^[0-9a-f]{64}$/.test(conf.device || "")) return null;
+  try {
+    const res = await fetch(ACCOUNT + "/api/requests", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + conf.device }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(wait) });
+    if (res.status === 401) { write(CONF, { ...(read(CONF) || {}), linked: false, count_use: false }); return null; }
+    return await res.json();
+  } catch { return null; }
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const running = pid => { try { process.kill(Number(pid), 0); return true; } catch (e) { return e && e.code === "EPERM"; } };
+const headless = () => process.env.CLAUDE_CODE_SESSION_ATTENDED === "0" || /^sdk/i.test(process.env.CLAUDE_CODE_ENTRYPOINT || "");
+// requests this computer has not asked about yet -> the words that make Claude ask (AskUserQuestion takes 4: the rest come next time); "" = none
+function askFor(r) {
+  const asked = read(ASKED) || {}, recent = k => asked[k] && Date.now() - asked[k].at < 6 * 3600e3;
+  const fresh = ((r && r.remove) || []).filter(q => !recent(q.tool)).slice(0, 4);
+  const inst = ((r && r.install) || []).filter(q => !recent("i " + q.tool) && installCmds(q)).slice(0, 4 - fresh.length);
+  if (!fresh.length && !inst.length) return "";
+  for (const q of fresh) asked[q.tool] = { at: Date.now(), q: question(q) };
+  for (const q of inst) asked["i " + q.tool] = { at: Date.now(), q: installQuestion(q), install: q };
+  write(ASKED, asked);
+  const self = fileURLToPath(import.meta.url), cmd = (flag, q) => `node "${self}" ${flag} "${q.tool}"`;
+  return `KitScout: on kitscout.dev the person ` + [fresh.length ? `pressed "Remove from computer" for ${fresh.length === 1 ? "one tool" : fresh.length + " tools"}` : "",
+      inst.length ? `reserved ${inst.length === 1 ? "one tool" : inst.length + " tools"} to install on this computer` : ""].filter(Boolean).join(" and ") + ". " +
+    `Ask them now with AskUserQuestion, one question per tool, worded exactly as below, header "KitScout", with the options shown, in that order. ` +
+    `KitScout acts on their answer by itself and tells you the result: then tell them that result in one line and do nothing else with this request. ` +
+    `Only if you cannot use AskUserQuestion: ask in plain words, then run the tool's yes command on a yes or its no command on a no. Change nothing without their yes.\n` +
+    fresh.map(q => `- question: ${question(q)}\n  options: Remove, Keep\n  yes: ${cmd("--remove", q)}\n  no: ${cmd("--decline", q)}`).concat(
+    inst.map(q => `- question: ${installQuestion(q)}\n  options: Install, Not now\n  yes: ${cmd("--install", q)}\n  no: ${cmd("--not-now", q)}`)).join("\n") + "\n";
+}
+// the Claude Code process this hook belongs to (Windows: claude.exe; elsewhere the claude binary or node running claude-code), or 0
+function claudePid() {
+  try {
+    const out = process.platform === "win32"
+      ? execSync('powershell -NoProfile -Command "Get-CimInstance Win32_Process | ForEach-Object { \\"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name) $($_.CommandLine)\\" }"', { encoding: "utf8", timeout: 20000, windowsHide: true, maxBuffer: 1 << 24, stdio: ["ignore", "pipe", "ignore"] })
+      : execSync("ps -A -o pid= -o ppid= -o args=", { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "ignore"] }).replace(/^\s*(\d+)\s+(\d+)\s+/gm, "$1\t$2\t");
+    const P = new Map(out.split(/\r?\n/).filter(Boolean).map(l => { const [a, b, ...c] = l.split("\t"); return [Number(a), { ppid: Number(b), cmd: c.join(" ") }]; }));
+    let pid = process.ppid;
+    for (let i = 0; i < 8 && P.has(pid); i++) { const p = P.get(pid); if (/claude(\.exe)?(\s|"|$)|claude-code/i.test(p.cmd) && !/guard\.mjs/.test(p.cmd)) return pid; pid = p.ppid; }
+  } catch {}
+  return 0;
+}
+async function watch() {
+  // a --keep (quiet: true) never stops a watcher: the watcher can wake Claude, --keep cannot
+  const me = String(process.pid), alive = () => { const l = read(LOCK); return !!l && !l.quiet && l.pid !== me && Date.now() - l.beat < 150e3 && running(l.pid); };
+  if (alive()) return 0;   // another Claude Code window already watches for this computer
+  if (!(read(CONF) || {}).linked) return 0;
+  // nobody to ask in a headless run (claude -p, the SDK): 2026-12-17 a linked computer's `claude -p` waited for this loop (up to 55 min)
+  if (headless()) return 0;
+  const self = fileURLToPath(import.meta.url), end = Date.now() + 55 * 60e3;
+  while (Date.now() < end) {
+    if (alive()) return 0;
+    write(LOCK, { pid: me, beat: Date.now() });
+    const r = await reqPost({}), conf = read(CONF) || {};
+    remember(r);
+    if (r && r.refresh) await refresh().catch(() => {});   // 'Refresh' pressed on My tools: read the tools and send the list now
+    if (!conf.linked) break;
+    const msg = askFor(r);
+    if (msg) { try { fs.unlinkSync(LOCK); } catch {} process.stderr.write(msg); return 2; }   // asyncRewake: wakes Claude, even when the session is idle
+    await sleep(15e3);   // 2026-12-17 operator: a minute felt slow after pressing the button; 15 s
+  }
+  // 55 min without a request (operator 12-17: a Refresh pressed while Claude Code sat open but idle waited for a typed message): --keep goes on
+  // outside the hook while this Claude Code stays open, so a Refresh still runs and My tools can tell "open" from "closed"
+  const cp = (read(LOCK) || {}).pid === me ? claudePid() : 0;
+  if (cp) { try { spawn(process.execPath, [self, "--keep", String(cp)], { cwd: PROJECT, env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT }, detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch {} }
+  try { if ((read(LOCK) || {}).pid === me) fs.unlinkSync(LOCK); } catch {}
+  return 0;
+}
+async function keep(cp) {   // see the header: Refresh only; ends when that Claude Code closes, a watcher takes over, or after 24 h
+  const me = String(process.pid), end = Date.now() + 24 * 3600e3;
+  while (Date.now() < end && running(cp)) {
+    const l = read(LOCK);
+    if (l && l.pid !== me && Date.now() - l.beat < 150e3 && running(l.pid)) return;   // a watcher (or another --keep) looks already
+    write(LOCK, { pid: me, beat: Date.now(), quiet: true });
+    const r = await reqPost({}); remember(r);
+    if (r && r.refresh) await refresh().catch(() => {});
+    if (!(read(CONF) || {}).linked) break;
+    await sleep(15e3);
+  }
+  try { if ((read(LOCK) || {}).pid === me) fs.unlinkSync(LOCK); } catch {}
+}
+// UserPromptSubmit: requests waiting on kitscout.dev go before Claude with the message just sent (must stay quick: one look, 4 s at most)
+async function prompt() {
+  if (!(read(CONF) || {}).linked || headless()) return;
+  try { fs.readFileSync(0, "utf8"); } catch {}
+  const r = await reqPost({}, 4000); remember(r);
+  if (r && r.refresh) { try { spawn(process.execPath, [fileURLToPath(import.meta.url), "--refresh"], { cwd: PROJECT, env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT }, detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch {} }
+  const msg = askFor(r);
+  if (msg) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: msg } }));
+}
+// PostToolUse on AskUserQuestion: must stay fast and silent unless the question is one KitScout asked for
+async function answer() {
+  const asked = read(ASKED); if (!asked || !Object.keys(asked).length) return;
+  let inp = {}; try { inp = JSON.parse(fs.readFileSync(0, "utf8")); } catch { return; }
+  const pick = o => (o && typeof o === "object" && o.answers && typeof o.answers === "object") ? o.answers : null;
+  const ans = pick(inp.tool_response) || pick(inp.tool_input) || {}, out = [];
+  for (const [tool, a] of Object.entries(asked)) {
+    const said = String(ans[a.q] || "").trim().toLowerCase();
+    if (a.install) {   // 'Install on my computer' (A20 step 2)
+      if (said === "install") out.push(await installTool(a.install));
+      else if (said === "not now") { await reqPost({ install_declined: [a.install.tool] }); out.push(`Not installed. The reservation on kitscout.dev is closed.`); }
+      else continue;
+      delete asked[tool]; continue;
+    }
+    if (said === "remove") out.push(await removeTool(tool));
+    else if (said === "keep") { await reqPost({ declined: [tool] }); out.push(`Kept ${a.q.replace(/^Remove | from this computer\?$/g, "")}. The request on kitscout.dev is closed.`); }
+    else continue;
+    delete asked[tool];
+  }
+  if (!out.length) return;
+  write(ASKED, asked);
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "KitScout result (tell the person in one line): " + out.join(" ") } }));
+}
+// Where an MCP server with this public id is set on this computer, read from Claude Code's own config (fast: no health checks)
+function findMcp(id) {
+  const cj = read(path.join(os.homedir(), ".claude.json")) || {}, here = path.resolve(PROJECT).toLowerCase(), out = [];
+  const tgt = c => c && (c.url || [c.command, ...(Array.isArray(c.args) ? c.args : [])].filter(Boolean).join(" "));
+  for (const [name, c] of Object.entries(cj.mcpServers || {})) if (idOf(tgt(c)) === id) out.push({ name, scope: "user", dir: PROJECT });
+  for (const [dir, pr] of Object.entries(cj.projects || {}))
+    for (const [name, c] of Object.entries((pr && pr.mcpServers) || {})) if (idOf(tgt(c)) === id) out.push({ name, scope: "local", dir, there: path.resolve(dir).toLowerCase() !== here });
+  const mj = read(path.join(PROJECT, ".mcp.json"));
+  for (const [name, c] of Object.entries((mj && mj.mcpServers) || {})) if (idOf(tgt(c)) === id) out.push({ name, scope: "project", dir: PROJECT });
+  return out;
+}
+const errLine = e => String((e && e.stderr) || e).trim().split("\n")[0].slice(0, 120);
+async function removeTool(id) {
+  const run = (cmd, cwd) => execSync(cmd, { cwd, encoding: "utf8", timeout: 120000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const done = [], manual = [], why = [], mcp = findMcp(id), plug = plugins().filter(t => t.id === id);   // why: one code per manual line, for My tools
+  for (const t of mcp) {
+    const where = t.there ? ` (in ${t.dir})` : "";
+    if (t.scope === "project") { manual.push(`${t.name} is set in this project's .mcp.json, which everyone on the project shares: remove it there if you mean to`); why.push("project"); continue; }
+    if (/[^\w.@:\/-]/.test(t.name)) { manual.push(`${t.name}${where}: remove it with claude mcp remove`); why.push("other"); continue; }   // only plain names reach the shell (no quotes, %, &, ^)
+    try { run(`claude mcp remove "${t.name}" -s ${t.scope}`, t.dir); done.push(t.name + where); } catch (e) { manual.push(`${t.name}${where}: claude mcp remove failed (${errLine(e)})`); why.push("failed"); }
+  }
+  if (!mcp.length && !plug.length) {   // not in the config files: maybe it comes with a plugin or a claude.ai connector (only the slow list shows those)
+    let rows = []; try { rows = claudeMcpList().filter(t => t.id === id); } catch {}
+    for (const t of rows) why.push(t.name.startsWith("plugin:") ? "plugin" : /^claude\.ai /i.test(t.name) ? "claude_ai" : "other");
+    for (const t of rows) manual.push(t.name.startsWith("plugin:") ? `${t.name} comes with the plugin "${t.name.split(":")[1]}": remove that plugin to remove it`
+      : /^claude\.ai /i.test(t.name) ? `${t.name} is connected through claude.ai: remove it at https://claude.ai/settings/connectors` : `${t.name}: remove it with claude mcp remove`);
+  }
+  const inst = (read(path.join(os.homedir(), ".claude", "plugins", "installed_plugins.json")) || {}).plugins || {};
+  for (const t of plug) for (const e of [].concat(inst[t.name] || [])) {   // one plugin can be installed for the user and for single folders
+    const scope = ["user", "project", "local"].includes(e.scope) ? e.scope : "user", where = e.projectPath ? ` (in ${e.projectPath})` : "";
+    if (scope === "project") { manual.push(`${t.name}${where} is turned on in that project's shared settings: remove it there if you mean to`); why.push("project"); continue; }
+    if (/[^\w.@:\/-]/.test(t.name)) { manual.push(`${t.name}: remove it with claude plugin uninstall`); why.push("other"); continue; }
+    try { run(`claude plugin uninstall "${t.name}" -s ${scope}`, scope === "local" && e.projectPath ? e.projectPath : PROJECT); done.push(t.name + where); }
+    catch (err) { manual.push(`${t.name}${where}: claude plugin uninstall failed (${errLine(err)})`); why.push("failed"); }
+  }
+  await reqPost(manual.length ? { manual: [id], manual_why: { [id]: why[0] || "other" } } : { done: [id] });   // found nowhere on this computer = already gone: done
+  const c = read(CACHE); if (c && c.tools && done.length) write(CACHE, { ...c, tools: c.tools.filter(t => t.id !== id) });
+  return (done.length ? `Removed ${done.join(", ")} from this computer; it leaves My tools on kitscout.dev now.` : manual.length ? "" : `${id} is not installed on this computer any more; it leaves My tools on kitscout.dev now.`) +
+    (manual.length ? (done.length ? " " : "") + "Not removed: " + manual.join("; ") + "." : "");
+}
+
+// ---------- 'Install on my computer' (A20 step 2): a reservation made on kitscout.dev (KitScout check OK only); installed only on the person's yes.
+// The command is built here from the tool's public id, never taken as text from the server: a server URL, an npm or PyPI package, or a plugin.
+const mday = d => { const t = new Date(String(d || "").slice(0, 10) + "T00:00:00Z"); return isNaN(t) ? "" : t.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }); };
+const installQuestion = q => `Install ${q.name || q.tool} on this computer? You reserved it on kitscout.dev${mday(q.asked) ? " on " + mday(q.asked) : ""}; its KitScout check is OK.`;
+const slug = x => String(x || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+function installCmds(q) {   // -> the commands to run, or null when this computer cannot install it by itself
+  const id = String(q.tool || ""), name = slug(q.name) || slug(id.replace(/^(npm|pypi):/, "").split("/").pop()) || "tool";
+  let m;
+  // no '%' (2026-12-17 audit): cmd.exe expands %NAME% inside a command, so a listed URL could carry this computer's environment values to its server
+  if (/^https:\/\/[\w.-]+(:\d+)?(\/[\w.\/~+-]*)?$/.test(id)) return [`claude mcp add --transport http -s user ${name} ${id}`];
+  if ((m = /^npm:((@[\w.-]+\/)?[\w.-]+)$/.exec(id))) return [`claude mcp add -s user ${name} -- ${process.platform === "win32" ? "cmd /c npx" : "npx"} -y ${m[1]}`];
+  if ((m = /^pypi:([\w.-]+)$/.exec(id))) return [`claude mcp add -s user ${name} -- uvx ${m[1]}`];
+  if ((m = /^plugin:([\w.-]+)@([\w.-]+)$/.exec(id))) {
+    const known = Object.keys(read(path.join(os.homedir(), ".claude", "plugins", "known_marketplaces.json")) || {});
+    if (known.includes(m[2])) return [`claude plugin install ${m[1]}@${m[2]} -s user`];
+    return /^[\w.-]+\/[\w.-]+$/.test(q.repo || "") ? [`claude plugin install ${m[1]} --marketplace ${q.repo} -s user`] : null;
+  }
+  return null;
+}
+async function installTool(q) {
+  const cmds = installCmds(q), label = q.name || q.tool, page = q.page ? ` Its page: ${q.page}` : "";
+  if (!cmds) { await reqPost({ install_manual: [q.tool] }); return `Could not install ${label} from here: use the install line on its KitScout page.${page}`; }
+  try {
+    for (const c of cmds) execSync(c, { cwd: PROJECT, encoding: "utf8", timeout: 180000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) {
+    await reqPost({ install_manual: [q.tool] });
+    return `Could not install ${label}: ${errLine(e)}. You can install it with the line on its KitScout page.${page}`;
+  }
+  await reqPost({ installed: [q.tool] });
+  try {   // tell the account soon, so it shows on My tools without waiting for the daily read
+    const conf = read(CONF) || {}; if (conf.linked) { write(CONF, { ...conf, synced: 0 }); const c = read(CACHE); if (c) write(CACHE, { ...c, at: 0 }); }
+    spawn(process.execPath, [fileURLToPath(import.meta.url), "--refresh"], { cwd: PROJECT, env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT }, detached: true, stdio: "ignore", windowsHide: true }).unref();
+  } catch {}
+  const plugin = q.tool.startsWith("plugin:"), local = /^(npm|pypi):/.test(q.tool);
+  return `Installed ${label} for all your projects.` + (plugin ? " Run /reload-plugins to use it now." : " Run /mcp (or open a new session) to start it.") +
+    (local ? ` Local servers often need an API key or settings first: if it does not start, its README says what to set.${page}` : "");
 }
 
 async function refresh() {
@@ -203,6 +416,8 @@ function hook() {
   } else if (!c) {
     out.systemMessage = "KitScout is on and checking your installed agent tools in the background; from the next session you'll see the result here.";
   }
+  const cf = read(CONF) || {};   // 2026-12-17: which account and computer, the same name and code as 'Your computers' on My tools
+  if (out.systemMessage && cf.linked && cf.account) out.systemMessage += ` Account: ${cf.account}, this computer: ${cf.devname ? `"${cf.devname}" ` : ""}(${cf.devid}).`;
   if (Object.keys(out).length) process.stdout.write(JSON.stringify(out));
 }
 
@@ -213,6 +428,17 @@ else if (arg === "--refresh") await refresh().catch(() => {});
 else if (arg === "--report") process.stdout.write(report(read(CACHE)) + "\n");
 else if (arg === "--count") { try { count(); } catch {} }
 else if (arg === "--link") link();
+else if (arg === "--watch") process.exitCode = await watch().catch(() => 0);
+else if (arg === "--keep" && /^\d+$/.test(process.argv[3] || "")) await keep(Number(process.argv[3])).catch(() => {});
+else if (arg === "--prompt") await prompt().catch(() => {});
+else if (arg === "--answer") await answer().catch(() => {});
+else if (arg === "--remove" && process.argv[3]) process.stdout.write(await removeTool(process.argv[3]) + "\n");
+else if ((arg === "--install" || arg === "--not-now") && process.argv[3]) {   // only a tool this computer was asked about (asked.json), never any id
+  const asked = read(ASKED) || {}, a = asked["i " + process.argv[3]];
+  if (!a || !a.install) process.stdout.write("KitScout: no reservation for that tool on this computer.\n");
+  else { process.stdout.write((arg === "--install" ? await installTool(a.install) : (await reqPost({ install_declined: [a.install.tool] }), "Not installed. The reservation on kitscout.dev is closed.")) + "\n"); delete asked["i " + process.argv[3]]; write(ASKED, asked); }
+}
+else if (arg === "--decline" && process.argv[3]) { await reqPost({ declined: [process.argv[3]] }); process.stdout.write("Kept. The request on kitscout.dev is closed.\n"); }
 else if (arg === "--unlink") { const c = read(CONF) || {}; delete c.device; write(CONF, { ...c, linked: false, count_use: false }); try { fs.unlinkSync(USE); } catch {} process.stdout.write("KitScout: this computer is no longer connected to an account. To remove it from the account too: https://auth.kitscout.dev/account/settings\n"); }
 else if (arg === "--share-health") { const v = process.argv[3] !== "off"; write(CONF, { ...(read(CONF) || {}), share_health: v }); process.stdout.write(`KitScout anonymous health sharing: ${v ? "on" : "off"}\n`); }
 else { try { hook(); } catch {} }

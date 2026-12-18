@@ -1,5 +1,5 @@
 {
-  "description": "KitScout stack guard: at session start, says in one line that KitScout is on and how many installed agent tools it checked, and shows the ones that fail to start, are archived, deprecated, abandoned or down (refreshes in the background at most once a day). With a connected KitScout account and use counting turned on there, also counts calls per MCP server and plugin (names and counts only).",
+  "description": "KitScout stack guard: at session start, says in one line that KitScout is on and how many installed agent tools it checked, and shows the ones that fail to start, are archived, deprecated, abandoned or down (refreshes in the background at most once a day). With a connected KitScout account and use counting turned on there, also counts calls per MCP server and plugin (names and counts only). With a connected account, also notices while Claude Code is open when the person pressed 'Remove from computer' or reserved 'Install on my computer' on kitscout.dev, so Claude can ask them (nothing is removed or installed without their yes), and sends the tool list again when they press Refresh on My tools.",
   "hooks": {
     "SessionStart": [
       {
@@ -9,6 +9,18 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\"",
             "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\" --watch",
+            "asyncRewake": true,
+            "timeout": 3600,
+            "async": true
           }
         ]
       }
@@ -21,6 +33,40 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\" --count",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\" --answer",
+            "timeout": 150
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\" --watch",
+            "asyncRewake": true,
+            "timeout": 3600,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs\" --prompt",
+            "timeout": 10
           }
         ]
       }
