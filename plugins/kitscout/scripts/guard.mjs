@@ -29,7 +29,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 
-const VERSION = "1.5.0", API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
+const VERSION = "1.10.1",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
+   API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
 const ACCOUNT = process.env.KITSCOUT_ACCOUNT_URL || "https://auth.kitscout.dev";  // the env var is for tests only
 const DIR = process.env.KITSCOUT_DIR || path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json"), USE = path.join(DIR, "use.log");
 // project-scoped MCP servers differ per project: one result file per project directory
@@ -41,9 +42,19 @@ const write = (f, o) => { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSy
 
 // ---------- public ids (never secrets)
 const secretish = seg => seg.length >= 20 && /\d/.test(seg) && /[a-z]/i.test(seg) || /^(sk|pk|key|tok|token|api)[-_]/i.test(seg);
+// an address inside this computer, a home or a company network: nothing public to look up, so it never leaves this machine
+export function inside(host) {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!h || h.includes(":")) return !/^(2[0-9a-f]{3}|3[0-9a-f]{3}):/.test(h);   // IPv6: only global addresses are public
+  if (/^\d+(\.\d+){3}$/.test(h)) { const [a, b] = h.split(".").map(Number); return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168); }
+  return !h.includes(".") || /\.(local|localhost|internal|intranet|lan|home|corp|private|test|example|invalid|onion|home\.arpa|ts\.net)$/.test(h);
+}
+// docker run options that take the next word as their value: that word can be a folder on this computer, never the image
+const DOCKER_VAL = /^(-[evpwulmhca]|--(env|env-file|volume|publish|workdir|user|label|memory|hostname|name|network|net|mount|entrypoint|platform|add-host|cpus|gpus|pull|restart|dns|tmpfs|device|cap-add|cap-drop|security-opt|log-driver|log-opt|shm-size|ulimit|expose|ipc|pid|runtime|link|volumes-from|cidfile|stop-signal|secret))$/;
 function safeUrl(u) {
   try {
     const x = new URL(u);
+    if (inside(x.hostname)) return null;
     const p = x.pathname.split("/").map(s => (secretish(s) ? "*" : s)).join("/").replace(/\/+$/, "");
     return x.protocol + "//" + x.host + p;  // no user:pass, query or fragment
   } catch { return null; }
@@ -63,8 +74,11 @@ export function idOf(target) {
     return p && /^[\w.\-\[\]]+([=<>@].*)?$/.test(p) ? "pypi:" + p.split(/[=<>@\[]/)[0].toLowerCase() : null;
   }
   if (exe === "docker" && parts.includes("run")) {
-    const img = parts.slice(parts.indexOf("run") + 1).find(x => !x.startsWith("-") && !x.includes("=") && /^[\w.\-/]+(:[\w.\-]+)?$/.test(x) && x.includes("/"));
-    return img ? "oci:" + img.replace(/:[\w.\-]+$/, "") : null;
+    const a = parts.slice(parts.indexOf("run") + 1); let k = 0;
+    while (k < a.length && a[k].startsWith("-")) k += DOCKER_VAL.test(a[k]) ? 2 : 1;
+    const img = a[k] || "", reg = img.split("/")[0];
+    if (!/^[\w][\w.\-/]*(:[\w.\-]+)?(@sha256:[0-9a-f]+)?$/.test(img) || !img.includes("/") || (/[.:]/.test(reg) && inside(reg.split(":")[0])) || reg === "localhost") return null;
+    return "oci:" + img.replace(/@sha256:.*$/, "").replace(/:[\w.\-]+$/, "");
   }
   return null;  // a local script path: nothing public to look up
 }
@@ -316,7 +330,8 @@ async function removeTool(id) {
 // ---------- 'Install on my computer' (A20 step 2): a reservation made on kitscout.dev (KitScout check OK only); installed only on the person's yes.
 // The command is built here from the tool's public id, never taken as text from the server: a server URL, an npm or PyPI package, or a plugin.
 const mday = d => { const t = new Date(String(d || "").slice(0, 10) + "T00:00:00Z"); return isNaN(t) ? "" : t.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }); };
-const installQuestion = q => `Install ${q.name || q.tool} on this computer? You reserved it on kitscout.dev${mday(q.asked) ? " on " + mday(q.asked) : ""}; its KitScout check is OK.`;
+// the exact package or address and the account that asked are in the question: a name alone can be anything (Third Eye J45)
+const installQuestion = q => { const c = read(CONF) || {}; return `Install ${q.name && q.name !== q.tool ? `${q.name} (${q.tool})` : q.tool} on this computer? It was reserved on kitscout.dev${mday(q.asked) ? " on " + mday(q.asked) : ""}${c.account ? " by " + c.account : ""}; its KitScout check is OK.`; };
 const slug = x => String(x || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 function installCmds(q) {   // -> the commands to run, or null when this computer cannot install it by itself
   const id = String(q.tool || ""), name = slug(q.name) || slug(id.replace(/^(npm|pypi):/, "").split("/").pop()) || "tool";
@@ -357,7 +372,7 @@ async function refresh() {
   let tools = [];
   try { tools = claudeMcpList(); } catch { tools = (prev.tools || []).filter(t => t.kind === "mcp"); }
   tools = tools.concat(plugins());
-  const ids = [...new Set(tools.map(t => t.id).filter(Boolean))], verdict = {};
+  const ids = [...new Set(tools.map(t => t.id).filter(Boolean))], verdict = {};   // private packages: the server keeps no unlisted, non-public id (worker.js logId)
   for (let i = 0; i < ids.length; i += 10) {  // server answers max 10 per request
     try { const r = await post("/stack", { tools: ids.slice(i, i + 10), client: CLIENT }); for (const c of (r && r.checked) || []) verdict[c.input] = c; } catch {}
   }
@@ -365,7 +380,7 @@ async function refresh() {
     const v = verdict[t.id] || {}, issues = [];
     if (t.local === "fail") issues.push("fails to start on this machine");
     for (const r of v.reasons || []) issues.push(r);
-    Object.assign(t, { verdict: t.local === "fail" ? "problem" : v.verdict || "unknown", issues, page: v.page || null, known: !!v.in_kitscout });
+    Object.assign(t, { verdict: t.local === "fail" ? "problem" : v.verdict || "unknown", issues, page: v.page || null, known: !!v.in_kitscout, asked: !!v.verdict });   // asked = KitScout answered about it this time
   }
   const conf = read(CONF) || {};
   if (conf.share_health) {  // opt-in: anonymous "did it start" counts per public tool id
@@ -384,6 +399,12 @@ export function dupes(c) {
   return Object.values(g).filter(a => a.length > 1).map(a => ({ id: a[0].id, names: a.map(t => t.name) }));
 }
 const dupLine = d => `${d.names.join(" and ")} are the same server${d.id ? " (" + d.id + ")" : ""}, connected ${d.names.length === 2 ? "twice" : d.names.length + " times"}`;
+// "checked" is only what KitScout answered about and knows (a tool it does not list used to count as checked, with 'no problems found')
+export function said(tools) {
+  const n = tools.length, k = tools.filter(t => t.known && t.asked !== false).length, off = tools.filter(t => t.id && t.asked === false).length, rest = n - k - off, s = x => (x === 1 ? "" : "s");
+  if (k === n) return `${n} agent tool${s(n)} checked, no problems found`;
+  return `${k} of your ${n} agent tool${s(n)} checked${k ? ", no problems found" : ""}` + (rest ? `; ${rest} not in KitScout` : "") + (off ? `; ${off} not checked this time (KitScout could not be reached)` : "");
+}
 function line(t) { return `- ${t.name} [${t.verdict}]: ${t.issues.join("; ")}${t.page ? " (" + t.page + ")" : ""}`; }
 
 function report(c) {
@@ -391,7 +412,7 @@ function report(c) {
   const f = flagged(c), d = dupes(c), when = new Date(c.at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
   return [`KitScout stack check (${when}): ${c.tools.length} tools (${c.tools.filter(t => t.kind === "mcp").length} MCP servers, ${c.tools.filter(t => t.kind === "plugin").length} plugins), ${f.length} need attention.`,
     ...f.map(line),
-    ...c.tools.filter(t => !f.includes(t)).map(t => `- ${t.name} [${t.verdict === "unknown" ? (t.known ? "ok" : "not in KitScout") : t.verdict}]`),
+    ...c.tools.filter(t => !f.includes(t)).map(t => `- ${t.name} [${t.verdict !== "unknown" ? t.verdict : t.id && t.asked === false ? "not checked: KitScout could not be reached" : "not in KitScout"}]`),
     ...(d.length ? ["Connected more than once (works fine; listed for information):", ...d.map(x => "- " + dupLine(x))] : []),
     "For alternatives to a flagged tool, use the KitScout check_tools MCP tool with its package id or URL."].join("\n");
 }
@@ -414,7 +435,7 @@ function hook() {
     } else if (!f.length && n) {
       // nothing wrong is also worth one line: otherwise an installed plugin looks the same as one that is not running
       const old = now - c.at > 36 * 3600e3 ? ` (last check ${new Date(c.at).toISOString().slice(0, 10)})` : "";
-      out.systemMessage = `KitScout is on: ${n} agent tool${n === 1 ? "" : "s"} checked${old}, no problems found.`;
+      out.systemMessage = `KitScout is on: ${said(c.tools)}${old}.`;
     }
     if (f.length) out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: "KitScout stack guard found issues with installed agent tools (mention them only if relevant to the user's task or if asked):\n" + f.map(line).join("\n") };
   } else if (!c) {

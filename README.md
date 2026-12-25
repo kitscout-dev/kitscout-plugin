@@ -17,7 +17,9 @@
 /plugin install kitscout@kitscout
 ```
 
-**Other apps** (Claude app, Cursor, VS Code, Codex and any MCP client): add the remote MCP server `https://mcp.kitscout.dev/mcp`. Free, read-only, no API key. Step-by-step for each app: https://kitscout.dev/mcp
+**Claude app and ChatGPT**: open KitScout [in Claude](https://claude.ai/directory/connectors/kitscout) or [in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6b1a24a9cba4819180c0f70ebfe0f4b7) and connect it.
+
+**Other apps** (Cursor, VS Code, Codex and any MCP client): add the remote MCP server `https://mcp.kitscout.dev/mcp`. Read-only, no API key, free for personal use ([pricing](https://kitscout.dev/pricing)). Step-by-step for each app: https://kitscout.dev/mcp
 
 **Skill only** (any agent that supports Agent Skills):
 ```
@@ -73,7 +75,7 @@ Pass up to 5 GitHub URLs, npm/PyPI package ids, remote MCP URLs or names per cal
 | Does the remote server answer **right now**? | live call during the check (plus our daily check history) |
 | Where does your data go? | "local: runs on your machine" or "remote: data goes to mcp.example.com" |
 
-Verdict: **`ok`**, **`caution`** (low adoption, slow maintenance, unofficial) or **`avoid`** (deprecated, archived, down, abandoned), plus better or official alternatives that fit the same job.
+Verdict: **`ok`**, **`caution`** (no code change for 1 to 2 years, a remote server that failed two checks in a row, a listed source repository that cannot be reached, a serious published advisory, a Python tool that is likely to stop at start when installed today) or **`avoid`** (deprecated, archived, gone, no answer to any recent check, no code change for more than 2 years, a package its maker took back), plus better or official alternatives that fit the same job.
 
 ## Why verify
 
@@ -91,7 +93,7 @@ You can also browse the whole index at **https://kitscout.dev**.
 
 ## Privacy
 
-The MCP server keeps a log of calls (time to the minute, country code, client app name, what you searched or checked, and the results) to learn which tools agents need. The stack guard sends public tool ids only, logged the same way. No IP addresses, accounts, headers or file contents. Policy: https://kitscout.dev/privacy With a connected account (optional), the installed-tool ids, and use counts if you turned them on, are stored under that account until you disconnect the computer or delete the account.
+The MCP server keeps a log of calls to learn which tools agents need: time (to the second), country code, client app name and version, what was searched or checked, and the names of the results. To tell programs from people in aggregate, each row also has two daily one-way hashes (they link nothing across days and cannot be turned back into an address), the public network number, the protocol version, whether the request was signed, and the response time. The stack guard sends public tool ids only, logged the same way. No IP addresses, account names, session ids or file contents. Policy: https://kitscout.dev/privacy With a connected account (optional), the installed-tool ids, and use counts if you turned them on, are stored under that account until you disconnect the computer or delete the account.
 
 ## Links
 
