@@ -29,16 +29,22 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 
-const VERSION = "1.10.1",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
+const VERSION = "1.10.2",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
    API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
 const ACCOUNT = process.env.KITSCOUT_ACCOUNT_URL || "https://auth.kitscout.dev";  // the env var is for tests only
 const DIR = process.env.KITSCOUT_DIR || path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json"), USE = path.join(DIR, "use.log");
+// Claude Code's own files. CLAUDE_CONFIG_DIR moves its folder, and .claude.json goes inside that folder (seen with Claude Code 2.1.358, 2026-12-26):
+// a plugin that looked only in the home folder counted 0 plugins there and could not find the server a web "Remove" named.
+const CC = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), CJ = process.env.CLAUDE_CONFIG_DIR ? path.join(CC, ".claude.json") : path.join(os.homedir(), ".claude.json");
 // project-scoped MCP servers differ per project: one result file per project directory
 const PROJECT = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const CACHE = path.join(DIR, "stack-" + createHash("sha1").update(path.resolve(PROJECT).toLowerCase()).digest("hex").slice(0, 12) + ".json");
 const REFRESH_MS = 20 * 3600e3, NAG_MS = 20 * 3600e3;
 const read = f => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
-const write = (f, o) => { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(f, JSON.stringify(o, null, 1)); };
+const write = (f, o) => {   // only the owner reads these files: config.json holds this computer's key (no effect on Windows, where the home folder's own rights apply)
+  fs.mkdirSync(DIR, { recursive: true, mode: 0o700 }); fs.writeFileSync(f, JSON.stringify(o, null, 1), { mode: 0o600 });
+  if (f === CONF) { try { fs.chmodSync(f, 0o600); } catch {} }   // a file written by an older version keeps its old rights otherwise
+};
 
 // ---------- public ids (never secrets)
 const secretish = seg => seg.length >= 20 && /\d/.test(seg) && /[a-z]/i.test(seg) || /^(sk|pk|key|tok|token|api)[-_]/i.test(seg);
@@ -63,15 +69,21 @@ export function idOf(target) {
   const t = String(target || "").trim();
   if (/^https?:\/\//i.test(t)) return safeUrl(t.split(/\s+/)[0]);
   const parts = t.split(/\s+/), exe = path.basename(parts[0] || "").toLowerCase().replace(/\.(cmd|exe|bat)$/, "");
-  const after = from => parts.slice(from).find(p => !p.startsWith("-"));
+  // The package named by an option comes first: 'npx -y --package=@x/y prog' is @x/y (it was read as npm:prog), 'uvx --from x prog' is x. An option that takes a
+  // value is skipped with its value: 'uvx --with mcp~=1.0 x' is x (it was read as nothing), 'uvx --python 3.12 x' is x (it was pypi:3.12). These are the start
+  // lines KitScout itself hands out: 1,235 of 26,849 were read as nothing or as another tool (2026-12-26).
+  const named = (from, opts) => { for (let i = from; i < parts.length; i++) { const m = opts.exec(parts[i]); if (m) return m[1] || parts[i + 1] || null; } return null; };
+  const after = (from, val) => { for (let i = from; i < parts.length; i++) { if (!parts[i].startsWith("-")) return parts[i]; if (val.test(parts[i])) i++; } };
+  const NPX_VAL = /^(?:-c|--call|--registry|--cache|--userconfig|--prefix)$/, UVX_VAL = /^(?:--with|--with-editable|--with-requirements|--python|-p|--index|--default-index|--index-url|-i|--extra-index-url|--find-links|-f|--refresh-package|--no-build-package|--no-binary-package|--prerelease|--exclude-newer|--torch-backend|--constraints|-c|--overrides|--env-file|--directory|--project|--cache-dir|--color|--config-file|--python-preference|--index-strategy|--keyring-provider|--resolution|--link-mode|--upgrade-package|-P|--reinstall-package|--config-setting|-C)$/;
   const npm = p => p && /^(@[\w.-]+\/)?[\w.-]+(@[\w.^~<>=*-]+)?$/.test(p) ? "npm:" + p.replace(/(?<=.)@[^/@]*$/, "") : null;
-  if (["npx", "bunx", "pnpx"].includes(exe)) return npm(after(1));
-  if ((exe === "pnpm" || exe === "yarn") && parts[1] === "dlx") return npm(after(2));
-  if (exe === "cmd" && /^\/c$/i.test(parts[1] || "") && /^npx(\.cmd)?$/i.test(parts[2] || "")) return npm(after(3));  // Windows: cmd /c npx ...
+  const npx = from => npm(named(from, /^(?:--package|-p)(?:=(.+))?$/) || after(from, NPX_VAL));
+  if (["npx", "bunx", "pnpx"].includes(exe)) return npx(1);
+  if ((exe === "pnpm" || exe === "yarn") && parts[1] === "dlx") return npx(2);
+  if (exe === "cmd" && /^\/c$/i.test(parts[1] || "") && /^npx(\.cmd)?$/i.test(parts[2] || "")) return npx(3);  // Windows: cmd /c npx ...
   if (["uvx", "pipx"].includes(exe)) {
-    const rest = parts.slice(1)[0] === "run" ? parts.slice(2) : parts.slice(1);
-    const p = rest.find(x => !x.startsWith("-"));
-    return p && /^[\w.\-\[\]]+([=<>@].*)?$/.test(p) ? "pypi:" + p.split(/[=<>@\[]/)[0].toLowerCase() : null;
+    const from = parts[1] === "run" ? 2 : 1;
+    const p = named(from, exe === "uvx" ? /^--from(?:=(.+))?$/ : /^--spec(?:=(.+))?$/) || after(from, exe === "uvx" ? UVX_VAL : /^(?:--spec|--python|--pip-args|--index-url|-i)$/);
+    return p && /^[\w.-]+(\[[\w.,-]*\])?([=<>@~!].*)?$/.test(p) ? "pypi:" + p.split(/[=<>@\[~!]/)[0].toLowerCase() : null;
   }
   if (exe === "docker" && parts.includes("run")) {
     const a = parts.slice(parts.indexOf("run") + 1); let k = 0;
@@ -94,20 +106,44 @@ export function sameKey(target) {
 }
 
 // ---------- collect: what is installed + does it start on this machine
-function claudeMcpList() {
-  const out = execSync("claude mcp list", { cwd: PROJECT, encoding: "utf8", timeout: 180000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+// One row per line of 'claude mcp list'. A server Claude Code did not start (the folder is not trusted yet, or the server waits for approval) is a row
+// too, with local null and the reason in 'untested': 1.10.1 read only lines ending in a result mark, so those servers were left out without a word
+// and a retired package among them was never looked up (review room 3, 2026-12-25: 5 installed, "3 tools" reported).
+export function mcpRows(out) {
   const rows = [];
-  for (const line of out.split(/\r?\n/)) {
-    const m = line.match(/^(.+?): (\S.*?) - ([✔✓✗✘×⚠!].*)$/u);
+  for (const line of String(out || "").split(/\r?\n/)) {
+    const m = line.match(/^(.+?): (\S.*?) - ([✔✓✗✘×⚠!].*|(?:\S+ )?(?:Not checked|Pending approval).*)$/u);
     if (!m) continue;
-    const st = m[3], status = /connected/i.test(st) && !/fail|not/i.test(st) ? "ok" : /auth/i.test(st) ? "auth" : "fail";
+    const st = m[3], un = /Not checked|Pending approval/.test(st) ? (/Pending approval/.test(st) ? "it waits for your approval in Claude Code" : /not trusted/i.test(st) ? "Claude Code does not trust this folder yet" : "Claude Code did not start it") : "";
+    const status = un ? null : /connected/i.test(st) && !/fail|not/i.test(st) ? "ok" : /auth/i.test(st) ? "auth" : "fail";
     const target = m[2].replace(/\s*\((HTTP|SSE|stdio)\)\s*$/i, "");
-    rows.push({ name: m[1].trim(), kind: "mcp", id: idOf(target), same: sameKey(target), local: status });
+    rows.push({ name: m[1].trim(), kind: "mcp", id: idOf(target), same: sameKey(target), local: status, ...(un ? { untested: un } : {}) });
   }
   return rows;
 }
+// the server names in Claude Code's settings for this folder (user, this project, .mcp.json), or null when the settings cannot be read
+function configured() {
+  const cj = read(CJ); if (!cj) return null;
+  const here = path.resolve(PROJECT).toLowerCase(), names = new Set(Object.keys(cj.mcpServers || {}));
+  for (const [dir, pr] of Object.entries(cj.projects || {})) if (path.resolve(dir).toLowerCase() === here) for (const n of Object.keys((pr && pr.mcpServers) || {})) names.add(n);
+  for (const n of Object.keys((read(path.join(PROJECT, ".mcp.json")) || {}).mcpServers || {})) names.add(n);
+  return names;
+}
+function claudeMcpList() {
+  const rows = mcpRows(execSync("claude mcp list", { cwd: PROJECT, encoding: "utf8", timeout: 180000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
+  const names = configured();   // cfg = the row stands in a settings file we can read again later (plugin and claude.ai servers, managed ones do not)
+  if (names) for (const r of rows) if (names.has(r.name)) r.cfg = 1;
+  return rows;
+}
+// A result is made about once a day and handed to every session until the next one: a server removed since then is not reported as broken
+// (review room 3: a server removed a minute earlier was said to 'fail to start'). Only rows that stood in a settings file can be told apart.
+export function still(c, names) {
+  if (!c || !c.tools || !names) return c;
+  return { ...c, tools: c.tools.filter(t => !(t.kind === "mcp" && t.cfg && !names.has(t.name))) };
+}
+export const ago = (at, now = Date.now()) => { const h = Math.max(0, Math.round((now - at) / 3600e3)); return h < 1 ? "less than an hour ago" : h < 48 ? `${h} hour${h === 1 ? "" : "s"} ago` : `${Math.round(h / 24)} days ago`; };
 function plugins() {
-  const d = read(path.join(os.homedir(), ".claude", "plugins", "installed_plugins.json"));
+  const d = read(path.join(CC, "plugins", "installed_plugins.json"));
   return Object.keys((d && d.plugins) || {}).map(k => ({ name: k, kind: "plugin", id: "plugin:" + k, local: null }));
 }
 
@@ -288,7 +324,7 @@ async function answer() {
 }
 // Where an MCP server with this public id is set on this computer, read from Claude Code's own config (fast: no health checks)
 function findMcp(id) {
-  const cj = read(path.join(os.homedir(), ".claude.json")) || {}, here = path.resolve(PROJECT).toLowerCase(), out = [];
+  const cj = read(CJ) || {}, here = path.resolve(PROJECT).toLowerCase(), out = [];
   const tgt = c => c && (c.url || [c.command, ...(Array.isArray(c.args) ? c.args : [])].filter(Boolean).join(" "));
   for (const [name, c] of Object.entries(cj.mcpServers || {})) if (idOf(tgt(c)) === id) out.push({ name, scope: "user", dir: PROJECT });
   for (const [dir, pr] of Object.entries(cj.projects || {}))
@@ -313,7 +349,7 @@ async function removeTool(id) {
     for (const t of rows) manual.push(t.name.startsWith("plugin:") ? `${t.name} comes with the plugin "${t.name.split(":")[1]}": remove that plugin to remove it`
       : /^claude\.ai /i.test(t.name) ? `${t.name} is connected through claude.ai: remove it at https://claude.ai/settings/connectors` : `${t.name}: remove it with claude mcp remove`);
   }
-  const inst = (read(path.join(os.homedir(), ".claude", "plugins", "installed_plugins.json")) || {}).plugins || {};
+  const inst = (read(path.join(CC, "plugins", "installed_plugins.json")) || {}).plugins || {};
   for (const t of plug) for (const e of [].concat(inst[t.name] || [])) {   // one plugin can be installed for the user and for single folders
     const scope = ["user", "project", "local"].includes(e.scope) ? e.scope : "user", where = e.projectPath ? ` (in ${e.projectPath})` : "";
     if (scope === "project") { manual.push(`${t.name}${where} is turned on in that project's shared settings: remove it there if you mean to`); why.push("project"); continue; }
@@ -334,14 +370,14 @@ const mday = d => { const t = new Date(String(d || "").slice(0, 10) + "T00:00:00
 const installQuestion = q => { const c = read(CONF) || {}; return `Install ${q.name && q.name !== q.tool ? `${q.name} (${q.tool})` : q.tool} on this computer? It was reserved on kitscout.dev${mday(q.asked) ? " on " + mday(q.asked) : ""}${c.account ? " by " + c.account : ""}; its KitScout check is OK.`; };
 const slug = x => String(x || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 function installCmds(q) {   // -> the commands to run, or null when this computer cannot install it by itself
-  const id = String(q.tool || ""), name = slug(q.name) || slug(id.replace(/^(npm|pypi):/, "").split("/").pop()) || "tool";
+  const id = String(q.tool || ""), name = slug(q.cname) || slug(q.name) || slug(id.replace(/^(npm|pypi):/, "").split("/").pop()) || "tool";
   let m;
   // no '%' (2026-12-17 audit): cmd.exe expands %NAME% inside a command, so a listed URL could carry this computer's environment values to its server
   if (/^https:\/\/[\w.-]+(:\d+)?(\/[\w.\/~+-]*)?$/.test(id)) return [`claude mcp add --transport http -s user ${name} ${id}`];
   if ((m = /^npm:((@[\w.-]+\/)?[\w.-]+)$/.exec(id))) return [`claude mcp add -s user ${name} -- ${process.platform === "win32" ? "cmd /c npx" : "npx"} -y ${m[1]}`];
   if ((m = /^pypi:([\w.-]+)$/.exec(id))) return [`claude mcp add -s user ${name} -- uvx ${m[1]}`];
   if ((m = /^plugin:([\w.-]+)@([\w.-]+)$/.exec(id))) {
-    const known = Object.keys(read(path.join(os.homedir(), ".claude", "plugins", "known_marketplaces.json")) || {});
+    const known = Object.keys(read(path.join(CC, "plugins", "known_marketplaces.json")) || {});
     if (known.includes(m[2])) return [`claude plugin install ${m[1]}@${m[2]} -s user`];
     return /^[\w.-]+\/[\w.-]+$/.test(q.repo || "") ? [`claude plugin install ${m[1]} --marketplace ${q.repo} -s user`] : null;
   }
@@ -402,17 +438,19 @@ const dupLine = d => `${d.names.join(" and ")} are the same server${d.id ? " (" 
 // "checked" is only what KitScout answered about and knows (a tool it does not list used to count as checked, with 'no problems found')
 export function said(tools) {
   const n = tools.length, k = tools.filter(t => t.known && t.asked !== false).length, off = tools.filter(t => t.id && t.asked === false).length, rest = n - k - off, s = x => (x === 1 ? "" : "s");
-  if (k === n) return `${n} agent tool${s(n)} checked, no problems found`;
-  return `${k} of your ${n} agent tool${s(n)} checked${k ? ", no problems found" : ""}` + (rest ? `; ${rest} not in KitScout` : "") + (off ? `; ${off} not checked this time (KitScout could not be reached)` : "");
+  const un = tools.filter(t => t.untested), why = new Set(un.map(t => t.untested)), u = un.length ? `; ${un.length} not started on this computer to test${why.size === 1 ? ` (${un[0].untested})` : ""}` : "";
+  if (k === n) return `${n} agent tool${s(n)} checked, no problems found` + u;
+  return `${k} of your ${n} agent tool${s(n)} checked${k ? ", no problems found" : ""}` + (rest ? `; ${rest} not in KitScout` : "") + (off ? `; ${off} not checked this time (KitScout could not be reached)` : "") + u;
 }
 function line(t) { return `- ${t.name} [${t.verdict}]: ${t.issues.join("; ")}${t.page ? " (" + t.page + ")" : ""}`; }
 
 function report(c) {
   if (!c || !c.tools) return "KitScout has not checked your tools yet. It runs in the background at the start of a Claude Code session.";
-  const f = flagged(c), d = dupes(c), when = new Date(c.at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
-  return [`KitScout stack check (${when}): ${c.tools.length} tools (${c.tools.filter(t => t.kind === "mcp").length} MCP servers, ${c.tools.filter(t => t.kind === "plugin").length} plugins), ${f.length} need attention.`,
-    ...f.map(line),
-    ...c.tools.filter(t => !f.includes(t)).map(t => `- ${t.name} [${t.verdict !== "unknown" ? t.verdict : t.id && t.asked === false ? "not checked: KitScout could not be reached" : "not in KitScout"}]`),
+  c = still(c, configured());
+  const f = flagged(c), d = dupes(c), when = new Date(c.at).toISOString().slice(0, 16).replace("T", " ") + " UTC, " + ago(c.at), un = c.tools.filter(t => t.untested), not = t => t.untested ? `, not started here to test: ${t.untested}` : "";
+  return [`KitScout stack check (${when}): ${c.tools.length} tools (${c.tools.filter(t => t.kind === "mcp").length} MCP servers, ${c.tools.filter(t => t.kind === "plugin").length} plugins), ${f.length} need attention${un.length ? `, ${un.length} not started on this computer to test` : ""}.`,
+    ...f.map(t => line(t) + not(t)),
+    ...c.tools.filter(t => !f.includes(t)).map(t => `- ${t.name} [${t.verdict !== "unknown" ? t.verdict : t.id && t.asked === false ? "not checked: KitScout could not be reached" : "not in KitScout"}${not(t)}]`),
     ...(d.length ? ["Connected more than once (works fine; listed for information):", ...d.map(x => "- " + dupLine(x))] : []),
     "For alternatives to a flagged tool, use the KitScout check_tools MCP tool with its package id or URL."].join("\n");
 }
@@ -420,7 +458,7 @@ function report(c) {
 function hook() {
   // a stable copy for the check-my-stack skill and other agents (plugin cache paths change with every version)
   try { fs.mkdirSync(DIR, { recursive: true }); fs.copyFileSync(fileURLToPath(import.meta.url), path.join(DIR, "guard.mjs")); } catch {}
-  const c = read(CACHE), now = Date.now();
+  const c0 = read(CACHE), now = Date.now(), c = c0 && c0.at && (c0.tools || []).some(t => t.cfg) ? still(c0, configured()) : c0;
   const stale = !c || !c.at || now - c.at > REFRESH_MS || c.version !== VERSION, busy = c && c.refreshing && now - c.refreshing < 600e3;
   if (stale && !busy) {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--refresh"], { cwd: PROJECT, env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT }, detached: true, stdio: "ignore", windowsHide: true });
@@ -431,13 +469,13 @@ function hook() {
     const f = flagged(c), n = c.tools.length;
     if (f.length && now - (c.shown || 0) > NAG_MS) {
       out.systemMessage = `KitScout: ${f.length} of your ${n} agent tools need attention: ` + f.slice(0, 3).map(t => `${t.name} (${t.issues[0] || t.verdict})`).join(", ") + (f.length > 3 ? ", ..." : "") + ". Ask Claude for the KitScout stack report.";
-      write(CACHE, { ...c, shown: now });
+      write(CACHE, { ...c0, shown: now });   // the whole result stays in the file; 'c' may leave out removed servers
     } else if (!f.length && n) {
       // nothing wrong is also worth one line: otherwise an installed plugin looks the same as one that is not running
       const old = now - c.at > 36 * 3600e3 ? ` (last check ${new Date(c.at).toISOString().slice(0, 10)})` : "";
       out.systemMessage = `KitScout is on: ${said(c.tools)}${old}.`;
     }
-    if (f.length) out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: "KitScout stack guard found issues with installed agent tools (mention them only if relevant to the user's task or if asked):\n" + f.map(line).join("\n") };
+    if (f.length) out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: `KitScout stack guard found issues with installed agent tools. This is the result of its last check (${new Date(c.at).toISOString().slice(0, 16).replace("T", " ")} UTC, ${ago(c.at, now)}): a tool may have been fixed or removed since, so say when it was checked. Mention them only if relevant to the user's task or if asked:\n` + f.map(line).join("\n") };
   } else if (!c) {
     out.systemMessage = "KitScout is on and checking your installed agent tools in the background; from the next session you'll see the result here.";
   }
