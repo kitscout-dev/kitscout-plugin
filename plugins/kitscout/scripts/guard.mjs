@@ -29,7 +29,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 
-const VERSION = "1.10.3",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
+const VERSION = "1.10.4",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
    API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
 const ACCOUNT = process.env.KITSCOUT_ACCOUNT_URL || "https://auth.kitscout.dev";  // the env var is for tests only
 const DIR = process.env.KITSCOUT_DIR || path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json"), USE = path.join(DIR, "use.log");
