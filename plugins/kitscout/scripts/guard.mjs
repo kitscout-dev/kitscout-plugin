@@ -8,7 +8,7 @@
 //   node guard.mjs --unlink   forgets the account on this computer
 //   node guard.mjs --watch    background hook (asyncRewake) while Claude Code is open (a day at most, under the hook's 86400 s timeout; then --keep goes on), connected accounts only: every 15 seconds asks
 //                             the account whether the person pressed 'Remove from computer' on kitscout.dev; if so it wakes Claude, which
-//                             asks the person, even when the window has sat idle for hours. One watcher per computer; it stops as soon as its own Claude Code closes.
+//                             asks the person, even when the window has sat idle for hours. One watcher per computer, in the window used last; it stops as soon as its own Claude Code closes.
 //   node guard.mjs --keep PID  started by --watch when it ends: while that Claude Code (PID) stays open, every 15 seconds asks the account server
 //                             for a Refresh and runs it (no question needed); Remove / Install requests wait for --prompt or the next --watch
 //   node guard.mjs --prompt   UserPromptSubmit hook, connected accounts only: requests waiting on kitscout.dev are put before Claude with the
@@ -29,7 +29,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 
-const VERSION = "1.10.2",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
+const VERSION = "1.10.3",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
    API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
 const ACCOUNT = process.env.KITSCOUT_ACCOUNT_URL || "https://auth.kitscout.dev";  // the env var is for tests only
 const DIR = process.env.KITSCOUT_DIR || path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json"), USE = path.join(DIR, "use.log");
@@ -121,6 +121,37 @@ export function mcpRows(out) {
   }
   return rows;
 }
+// Claude Code's own command. On a computer that has only the Claude app there is no `claude` on PATH (test 2026-12-26: guard then said "0 tools, 0 need
+// attention" with a server installed); Claude tells its hooks where its own program is, and that one takes the same commands. null = neither.
+export function claudeCmd(env = process.env, win = process.platform === "win32") {
+  const there = f => { try { return fs.statSync(f).isFile(); } catch { return false; } }, key = Object.keys(env).find(k => k.toUpperCase() === "PATH");
+  for (const d of String(env[key] || "").split(win ? ";" : ":").filter(Boolean)) if ((win ? ["claude.exe", "claude.cmd", "claude.bat"] : ["claude"]).some(n => there(path.join(d.replace(/^"|"$/g, ""), n)))) return "claude";
+  const x = env.CLAUDE_CODE_EXECPATH || "";
+  return /(^|[\\/])claude(\.exe)?$/i.test(x) && !/["%\r\n]/.test(x) && there(x) ? (win ? `"${x}"` : `'${x.replace(/'/g, "'\\''")}'`) : null;
+}
+const claude = (rest, opt) => { const c = claudeCmd(); if (!c) throw new Error("Claude Code's own command was not found on this computer"); return execSync(c + " " + rest, opt); };
+const target = c => c && (c.url || [c.command, ...(Array.isArray(c.args) ? c.args : [])].filter(Boolean).join(" "));
+const UNLISTED = "Claude Code did not give its list";
+// this folder's servers straight from the settings files, for when Claude Code's own list cannot be had: named and looked up, never "0 tools"
+function configRows() {
+  const cj = read(CJ) || {}, here = path.resolve(PROJECT).toLowerCase(), all = { ...((read(path.join(PROJECT, ".mcp.json")) || {}).mcpServers || {}), ...(cj.mcpServers || {}) };
+  for (const [dir, pr] of Object.entries(cj.projects || {})) if (path.resolve(dir).toLowerCase() === here) Object.assign(all, (pr && pr.mcpServers) || {});
+  return Object.entries(all).map(([name, c]) => ({ name, kind: "mcp", id: idOf(target(c)), same: sameKey(target(c)), local: null, untested: UNLISTED, cfg: 1 }));
+}
+// Servers set up for OTHER folders on this computer: 'claude mcp list' shows only the folder it runs in, so a Refresh from a window without a folder took
+// them off My tools (2026-12-26: 14 -> 11). For the account's list only; the report stays about this folder. A .mcp.json counts once approved here.
+export function elsewhere(cj, project, readFile = read, exists = fs.existsSync) {
+  const here = path.resolve(project).toLowerCase(), out = [];
+  for (const [dir, pr] of Object.entries((cj && cj.projects) || {})) {
+    if (!pr || path.resolve(dir).toLowerCase() === here) continue;
+    const ok = Array.isArray(pr.enabledMcpjsonServers) ? pr.enabledMcpjsonServers : [];
+    if (!Object.keys(pr.mcpServers || {}).length && !ok.length) continue;
+    if (!exists(dir)) continue;   // the folder is gone: nothing runs from there any more
+    const shared = ok.length ? (readFile(path.join(dir, ".mcp.json")) || {}).mcpServers || {} : {};
+    for (const [name, c] of [...Object.entries(pr.mcpServers || {}), ...Object.entries(shared).filter(([n]) => ok.includes(n))]) { const id = idOf(target(c)); if (id && !out.some(t => t.id === id)) out.push({ name, kind: "mcp", id }); }
+  }
+  return out;
+}
 // the server names in Claude Code's settings for this folder (user, this project, .mcp.json), or null when the settings cannot be read
 function configured() {
   const cj = read(CJ); if (!cj) return null;
@@ -130,9 +161,10 @@ function configured() {
   return names;
 }
 function claudeMcpList() {
-  const rows = mcpRows(execSync("claude mcp list", { cwd: PROJECT, encoding: "utf8", timeout: 180000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
+  const rows = mcpRows(claude("mcp list", { cwd: PROJECT, encoding: "utf8", timeout: 180000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
   const names = configured();   // cfg = the row stands in a settings file we can read again later (plugin and claude.ai servers, managed ones do not)
   if (names) for (const r of rows) if (names.has(r.name)) r.cfg = 1;
+  if (!rows.length && names && names.size) throw new Error("no rows");   // servers are set up and the list shows none: not an answer
   return rows;
 }
 // A result is made about once a day and handed to every session until the next one: a server removed since then is not reported as broken
@@ -184,14 +216,14 @@ function remember(r) {
   const d = r.device || {}, c = read(CONF) || {}, next = { account: r.account.slice(0, 80), devid: String(d.id || "").slice(0, 8), devname: String(d.name || "").slice(0, 40) };
   if (c.account !== next.account || c.devid !== next.devid || c.devname !== next.devname) write(CONF, { ...c, ...next });
 }
-async function syncAccount(tools) {
+async function syncAccount(tools, others = [], partial = false) {   // others = set up for other folders; partial = Claude Code's own list could not be had
   const conf = read(CONF) || {};
   if (!/^[0-9a-f]{64}$/.test(conf.device || "")) return;
-  const { use, tmp } = conf.count_use ? takeUse(tools) : { use: [], tmp: null };
+  const { use, tmp } = conf.count_use ? takeUse([...others, ...tools]) : { use: [], tmp: null };
   let r = null, status = 0;
   try {
     const res = await fetch(ACCOUNT + "/api/sync", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + conf.device },
-      body: JSON.stringify({ app: "Claude Code", client: CLIENT, tools: tools.filter(t => t.id).map(t => ({ id: t.id, kind: t.kind })), use }), signal: AbortSignal.timeout(30000) });
+      body: JSON.stringify({ app: "Claude Code", client: CLIENT, tools: [...tools, ...others].filter(t => t.id).map(t => ({ id: t.id, kind: t.kind })), use, ...(partial ? { partial: true } : {}) }), signal: AbortSignal.timeout(30000) });
     status = res.status; r = await res.json().catch(() => null);
   } catch {}
   if (tmp) { try { if (!(r && r.ok)) fs.appendFileSync(USE, fs.readFileSync(tmp, "utf8")); fs.unlinkSync(tmp); } catch {} }  // not sent = counted again next time
@@ -203,7 +235,7 @@ async function syncAccount(tools) {
 // ---------- 'Remove from computer' (A20): the web leaves a request; this computer asks the person; nothing is removed without their yes
 // The person's answer to Claude's question (AskUserQuestion) is read by the --answer hook, which removes the tool itself: one click, no
 // second permission prompt. Only tools the person asked for on kitscout.dev are ever acted on.
-const LOCK = path.join(DIR, "watch.lock"), ASKED = path.join(DIR, "asked.json");
+const LOCK = path.join(DIR, "watch.lock"), ASKED = path.join(DIR, "asked.json"), LAST = path.join(DIR, "window.json");   // LAST = the window the person used last
 const question = q => `Remove ${q.name || q.tool} from this computer?`;
 async function reqPost(body, wait = 15000) {   // -> {ok, remove: [{tool, name, asked}]} or null; 401 = this computer is no longer connected
   const conf = read(CONF) || {};
@@ -237,6 +269,7 @@ function askFor(r) {
 }
 // the Claude Code process this hook belongs to (Windows: claude.exe; elsewhere the claude binary or node running claude-code), or 0
 function claudePid() {
+  const given = Number(process.env.CLAUDE_PID); if (given > 0 && running(given)) return given;   // newer Claude Code says it itself
   try {
     const out = process.platform === "win32"
       ? execSync('powershell -NoProfile -Command "Get-CimInstance Win32_Process | ForEach-Object { \\"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name) $($_.CommandLine)\\" }"', { encoding: "utf8", timeout: 20000, windowsHide: true, maxBuffer: 1 << 24, stdio: ["ignore", "pipe", "ignore"] })
@@ -247,13 +280,19 @@ function claudePid() {
   } catch {}
   return 0;
 }
+// Several windows open (the app, a terminal): the one the person opened or wrote in last does the watching, so a request made on the web is asked there
+// (2026-12-26: it went to whichever window came first). Is the watcher in the lock to be left alone by the window 'mine'?
+export const holds = (l, mine, last) => !mine || l.session === mine || last !== mine;
 async function watch() {
   // a --keep (quiet: true) never stops a watcher: the watcher can wake Claude, --keep cannot
-  const me = String(process.pid), alive = () => { const l = read(LOCK); return !!l && !l.quiet && l.pid !== me && Date.now() - l.beat < 150e3 && running(l.pid); };
-  if (alive()) return 0;   // another Claude Code window already watches for this computer
   if (!(read(CONF) || {}).linked) return 0;
   // nobody to ask in a headless run (claude -p, the SDK): 2026-12-17 a linked computer's `claude -p` waited for this loop (up to 55 min)
   if (headless()) return 0;
+  let inp = {}; if (!process.stdin.isTTY) try { inp = JSON.parse(fs.readFileSync(0, "utf8")); } catch {}
+  const mine = String(inp.session_id || process.env.CLAUDE_CODE_SESSION_ID || "");
+  if (mine && (inp.hook_event_name === "UserPromptSubmit" || (inp.hook_event_name === "SessionStart" && inp.source !== "compact"))) write(LAST, { session: mine, at: Date.now() });
+  const me = String(process.pid), alive = () => { const l = read(LOCK); return !!l && !l.quiet && l.pid !== me && Date.now() - l.beat < 150e3 && running(l.pid) && holds(l, mine, (read(LAST) || {}).session); };
+  if (alive()) return 0;   // this window, or the window used last, already watches for this computer
   // 1.9.1: a day at most (hook timeout 86400 s; 12-18 trial: an idle window was woken 65 min after its last turn), and it stops when its own
   // Claude Code closes (before 1.9.1 the loop outlived a closed window); when that process cannot be found, 55 min as before
   const self = fileURLToPath(import.meta.url), cp = claudePid(), end = Date.now() + (cp ? 24 * 60 - 5 : 55) * 60e3;
@@ -261,13 +300,13 @@ async function watch() {
   while (Date.now() < end) {
     if (alive()) return 0;
     if (cp && !running(cp)) { drop(); return 0; }   // its Claude Code closed: nobody left to wake
-    write(LOCK, { pid: me, beat: Date.now() });
+    write(LOCK, { pid: me, beat: Date.now(), session: mine });
     const r = await reqPost({}), conf = read(CONF) || {};
     remember(r);
     if (r && r.refresh) await refresh().catch(() => {});   // 'Refresh' pressed on My tools: read the tools and send the list now
     if (!conf.linked) break;
     const msg = askFor(r);
-    if (msg) { try { fs.unlinkSync(LOCK); } catch {} process.stderr.write(msg); return 2; }   // asyncRewake: wakes Claude, even when the session is idle
+    if (msg) { drop(); process.stderr.write(msg); return 2; }   // asyncRewake: wakes Claude, even when the session is idle
     await sleep(15e3);   // 2026-12-17 operator: a minute felt slow after pressing the button; 15 s
   }
   // the time ran out without a request (operator 12-17: a Refresh pressed while Claude Code sat open but idle waited for a typed message): --keep
@@ -325,23 +364,22 @@ async function answer() {
 // Where an MCP server with this public id is set on this computer, read from Claude Code's own config (fast: no health checks)
 function findMcp(id) {
   const cj = read(CJ) || {}, here = path.resolve(PROJECT).toLowerCase(), out = [];
-  const tgt = c => c && (c.url || [c.command, ...(Array.isArray(c.args) ? c.args : [])].filter(Boolean).join(" "));
-  for (const [name, c] of Object.entries(cj.mcpServers || {})) if (idOf(tgt(c)) === id) out.push({ name, scope: "user", dir: PROJECT });
+  for (const [name, c] of Object.entries(cj.mcpServers || {})) if (idOf(target(c)) === id) out.push({ name, scope: "user", dir: PROJECT });
   for (const [dir, pr] of Object.entries(cj.projects || {}))
-    for (const [name, c] of Object.entries((pr && pr.mcpServers) || {})) if (idOf(tgt(c)) === id) out.push({ name, scope: "local", dir, there: path.resolve(dir).toLowerCase() !== here });
+    for (const [name, c] of Object.entries((pr && pr.mcpServers) || {})) if (idOf(target(c)) === id) out.push({ name, scope: "local", dir, there: path.resolve(dir).toLowerCase() !== here });
   const mj = read(path.join(PROJECT, ".mcp.json"));
-  for (const [name, c] of Object.entries((mj && mj.mcpServers) || {})) if (idOf(tgt(c)) === id) out.push({ name, scope: "project", dir: PROJECT });
+  for (const [name, c] of Object.entries((mj && mj.mcpServers) || {})) if (idOf(target(c)) === id) out.push({ name, scope: "project", dir: PROJECT });
   return out;
 }
-const errLine = e => String((e && e.stderr) || e).trim().split("\n")[0].slice(0, 120);
+const errLine = e => String((e && (e.stderr || e.message)) || e).trim().split("\n")[0].slice(0, 120);
 async function removeTool(id) {
-  const run = (cmd, cwd) => execSync(cmd, { cwd, encoding: "utf8", timeout: 120000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const run = (cmd, cwd) => claude(cmd, { cwd, encoding: "utf8", timeout: 120000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const done = [], manual = [], why = [], mcp = findMcp(id), plug = plugins().filter(t => t.id === id);   // why: one code per manual line, for My tools
   for (const t of mcp) {
     const where = t.there ? ` (in ${t.dir})` : "";
     if (t.scope === "project") { manual.push(`${t.name} is set in this project's .mcp.json, which everyone on the project shares: remove it there if you mean to`); why.push("project"); continue; }
     if (/[^\w.@:\/-]/.test(t.name)) { manual.push(`${t.name}${where}: remove it with claude mcp remove`); why.push("other"); continue; }   // only plain names reach the shell (no quotes, %, &, ^)
-    try { run(`claude mcp remove "${t.name}" -s ${t.scope}`, t.dir); done.push(t.name + where); } catch (e) { manual.push(`${t.name}${where}: claude mcp remove failed (${errLine(e)})`); why.push("failed"); }
+    try { run(`mcp remove "${t.name}" -s ${t.scope}`, t.dir); done.push(t.name + where); } catch (e) { manual.push(`${t.name}${where}: claude mcp remove failed (${errLine(e)})`); why.push("failed"); }
   }
   if (!mcp.length && !plug.length) {   // not in the config files: maybe it comes with a plugin or a claude.ai connector (only the slow list shows those)
     let rows = []; try { rows = claudeMcpList().filter(t => t.id === id); } catch {}
@@ -354,7 +392,7 @@ async function removeTool(id) {
     const scope = ["user", "project", "local"].includes(e.scope) ? e.scope : "user", where = e.projectPath ? ` (in ${e.projectPath})` : "";
     if (scope === "project") { manual.push(`${t.name}${where} is turned on in that project's shared settings: remove it there if you mean to`); why.push("project"); continue; }
     if (/[^\w.@:\/-]/.test(t.name)) { manual.push(`${t.name}: remove it with claude plugin uninstall`); why.push("other"); continue; }
-    try { run(`claude plugin uninstall "${t.name}" -s ${scope}`, scope === "local" && e.projectPath ? e.projectPath : PROJECT); done.push(t.name + where); }
+    try { run(`plugin uninstall "${t.name}" -s ${scope}`, scope === "local" && e.projectPath ? e.projectPath : PROJECT); done.push(t.name + where); }
     catch (err) { manual.push(`${t.name}${where}: claude plugin uninstall failed (${errLine(err)})`); why.push("failed"); }
   }
   await reqPost(manual.length ? { manual: [id], manual_why: { [id]: why[0] || "other" } } : { done: [id] });   // found nowhere on this computer = already gone: done
@@ -387,7 +425,7 @@ async function installTool(q) {
   const cmds = installCmds(q), label = q.name || q.tool, page = q.page ? ` Its page: ${q.page}` : "";
   if (!cmds) { await reqPost({ install_manual: [q.tool] }); return `Could not install ${label} from here: use the install line on its KitScout page.${page}`; }
   try {
-    for (const c of cmds) execSync(c, { cwd: PROJECT, encoding: "utf8", timeout: 180000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    for (const c of cmds) claude(c.replace(/^claude /, ""), { cwd: PROJECT, encoding: "utf8", timeout: 180000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   } catch (e) {
     await reqPost({ install_manual: [q.tool] });
     return `Could not install ${label}: ${errLine(e)}. You can install it with the line on its KitScout page.${page}`;
@@ -405,8 +443,13 @@ async function installTool(q) {
 async function refresh() {
   const prev = read(CACHE) || {};
   write(CACHE, { ...prev, refreshing: Date.now() });
-  let tools = [];
-  try { tools = claudeMcpList(); } catch { tools = (prev.tools || []).filter(t => t.kind === "mcp"); }
+  let tools = [], partial = false;
+  try { tools = claudeMcpList(); }
+  catch {   // no list: what the settings files say, and what an earlier list knew beyond them (servers that come with a plugin or claude.ai)
+    partial = true; const was = new Map((prev.tools || []).filter(t => t.kind === "mcp" && t.local).map(t => [t.name, t]));
+    tools = configRows().map(t => (was.has(t.name) && was.get(t.name).id === t.id ? { ...was.get(t.name) } : t));
+    tools.push(...(prev.tools || []).filter(t => t.kind === "mcp" && !t.cfg && !tools.some(x => x.name === t.name)).map(t => ({ ...t, local: null, untested: UNLISTED })));
+  }
   tools = tools.concat(plugins());
   const ids = [...new Set(tools.map(t => t.id).filter(Boolean))], verdict = {};   // private packages: the server keeps no unlisted, non-public id (worker.js logId)
   for (let i = 0; i < ids.length; i += 10) {  // server answers max 10 per request
@@ -424,7 +467,8 @@ async function refresh() {
     if (results.length) await post("/health", { results, client: CLIENT }).catch(() => {});
   }
   write(CACHE, { at: Date.now(), version: VERSION, tools, shown: prev.shown || 0 });
-  await syncAccount(tools).catch(() => {});
+  const ids2 = new Set(tools.map(t => t.id));
+  await syncAccount(tools, elsewhere(read(CJ), PROJECT).filter(t => !ids2.has(t.id)), partial).catch(() => {});
 }
 
 const flagged = c => ((c && c.tools) || []).filter(t => t.verdict === "problem" || t.verdict === "avoid" || t.verdict === "caution");
