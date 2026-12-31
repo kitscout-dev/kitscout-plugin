@@ -45,7 +45,7 @@ You never call KitScout's tools yourself: describe the goal and your agent searc
 
 **`find-agent-tools`** finds the parts: for each step it searches KitScout and runs `check_tools` on every MCP server, skill or plugin before naming it. Ask it about one tool ("is X still OK to install?") and it answers in a few lines.
 
-**What leaves your machine**: the skills send KitScout (`mcp.kitscout.dev`) short search queries made of product and action words (such as `youtube upload`) and the names of tools to check. They are written never to include names of your internal systems, people, customers or secrets. Web searches go through your agent's own search tool. [Privacy policy](https://kitscout.dev/privacy).
+**What leaves your machine**: the skills send KitScout (`mcp.kitscout.dev`) short search queries made of product and action words (such as `youtube upload`) and the names of tools to check. They are written never to include names of your internal systems, people, customers or secrets. Web searches go through your agent's own search tool. Since plugin 1.11 a short text at the start of each session also asks your agent to search KitScout first when you ask about a tool or want something made or automated with software, to keep answers short and, where you go on working after the answer, to close with two or three things that may help you further; those that KitScout did not find it writes from what it knows, and nothing is sent anywhere for them. When Claude's last message only announces the answer ("I'm writing it up now"), a hook asks once for the answer itself: Claude Code hands it that one message on your computer, and it keeps and sends nothing. [Privacy policy](https://kitscout.dev/privacy).
 
 ## Stack guard: warned when an installed tool breaks (plugin 1.1+)
 
@@ -74,6 +74,7 @@ Pass up to 5 GitHub URLs, npm/PyPI package ids, remote MCP URLs or names per cal
 | Deprecated, archived or renamed? | npm deprecation notice → `avoid`; renamed repo → new name |
 | Maintained? | days since last code change |
 | Adopted? | GitHub stars |
+| Did it do its job when we tried it? | for the few tools we have tried ourselves: what we saw, with the date |
 | Does the remote server answer **right now**? | live call during the check (plus our daily check history) |
 | Where does your data go? | "local: runs on your machine" or "remote: data goes to mcp.example.com" |
 
