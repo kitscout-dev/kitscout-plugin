@@ -6,10 +6,10 @@
 //   node guard.mjs --report   full report as text (used by the check-my-stack skill)
 //   node guard.mjs --link     prints the page where the signed-in user connects this computer to their KitScout account (connect-account skill)
 //   node guard.mjs --unlink   forgets the account on this computer
-//   node guard.mjs --watch    background hook (asyncRewake) while Claude Code is open (a day at most, under the hook's 86400 s timeout; then --keep goes on), connected accounts only: every 15 seconds asks
+//   node guard.mjs --watch    background hook (asyncRewake) while Claude Code is open (a day at most, under the hook's 86400 s timeout; then --keep goes on), connected accounts only: every 15 seconds (once a minute after 2 quiet hours) asks
 //                             the account whether the person pressed 'Remove from computer' on kitscout.dev; if so it wakes Claude, which
 //                             asks the person, even when the window has sat idle for hours. One watcher per computer, in the window used last; it stops as soon as its own Claude Code closes.
-//   node guard.mjs --keep PID  started by --watch when it ends: while that Claude Code (PID) stays open, every 15 seconds asks the account server
+//   node guard.mjs --keep PID  started by --watch when it ends: while that Claude Code (PID) stays open, asks the account server as often
 //                             for a Refresh and runs it (no question needed); Remove / Install requests wait for --prompt or the next --watch
 //   node guard.mjs --prompt   UserPromptSubmit hook, connected accounts only: requests waiting on kitscout.dev are put before Claude with the
 //                             message just sent, so Claude asks about them in that same answer
@@ -20,7 +20,8 @@
 //                             the user turned use counting on in their account settings
 // Privacy: only public ids leave this machine (npm/pypi/docker package names, server URLs without query strings or secret-looking
 // path parts, plugin names). Never env vars, headers, arguments or file contents. Policy: https://kitscout.dev/privacy
-// With a connected account (off unless the user connects one): the same public ids go to that account once a day, and, if the user turned
+// With a connected account (off unless the user connects one): the same public ids go to that account once a day, with the version of each plugin, the
+// public ids of installed skills that are in KitScout's list, and how many others there are (a number, never their names); and, if the user turned
 // counting on, calls per tool per day. Tool names and counts only: never arguments, results or conversation text.
 import { spawn, execSync, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -29,8 +30,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 
-const VERSION = "1.11.0",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
-   API = "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
+const VERSION = "1.12.0",   // = .claude-plugin/plugin.json (test/guard_test.mjs compares them): a new version checks the tools again at once
+   API = process.env.KITSCOUT_API_URL || "https://mcp.kitscout.dev", CLIENT = "kitscout-plugin/" + VERSION;
 const ACCOUNT = process.env.KITSCOUT_ACCOUNT_URL || "https://auth.kitscout.dev";  // the env var is for tests only
 const DIR = process.env.KITSCOUT_DIR || path.join(os.homedir(), ".kitscout"), CONF = path.join(DIR, "config.json"), USE = path.join(DIR, "use.log");
 // Claude Code's own files. CLAUDE_CONFIG_DIR moves its folder, and .claude.json goes inside that folder (seen with Claude Code 2.1.358, 2026-12-26):
@@ -176,7 +177,56 @@ export function still(c, names) {
 export const ago = (at, now = Date.now()) => { const h = Math.max(0, Math.round((now - at) / 3600e3)); return h < 1 ? "less than an hour ago" : h < 48 ? `${h} hour${h === 1 ? "" : "s"} ago` : `${Math.round(h / 24)} days ago`; };
 function plugins() {
   const d = read(path.join(CC, "plugins", "installed_plugins.json"));
-  return Object.keys((d && d.plugins) || {}).map(k => ({ name: k, kind: "plugin", id: "plugin:" + k, local: null }));
+  return Object.entries((d && d.plugins) || {}).map(([k, v]) => ({ name: k, kind: "plugin", id: "plugin:" + k, local: null, v: installedVersion(v) }));
+}
+// one plugin can be installed for the user and again for some folders: the user's own copy, else the one updated last
+export function installedVersion(v) {
+  const L = Array.isArray(v) ? v : [], x = L.find(e => e && e.scope === "user") || [...L].sort((a, b) => String((b && b.lastUpdated) || "").localeCompare(String((a && a.lastUpdated) || "")))[0];
+  return String((x && x.version) || "").slice(0, 40);
+}
+
+// ---------- installed skills, for the account's list only (operator 2027-01-01). Most carry no record of where they came from, so name + start of the
+// description is compared with KitScout's list ON THIS COMPUTER: of a key made from the two only the file it falls in (1 of 64) is asked for. A skill that
+// is not in the public list (self-made, private) is counted, never named. skillKey and frontmatter = skill_keys.py, skills.py (test/skills_test.mjs)
+const SKILLS = process.env.KITSCOUT_SKILLS_URL || "https://kitscout.dev/s/sk/";   // the env var is for tests only
+const hash16 = s => createHash("sha256").update(s).digest("hex").slice(0, 16), squeeze = s => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+export const skillKey = (name, desc) => { const d = [...squeeze([...String(desc || "")].slice(0, 500).join(""))].slice(0, 80); return d.length < 12 ? null : hash16(`n:${squeeze(name)}:${d.join("")}`); };
+export function frontmatter(text) {
+  const m = /^\uFEFF?---\s*\n([\s\S]*?)\n---/.exec(text || ""), out = {}; let key = null;
+  for (const line of m ? m[1].split(/\r\n|\r|\n/) : []) {
+    const kv = /^([A-Za-z_-]+):\s*(.*)$/.exec(line);
+    if (kv) { key = kv[1].toLowerCase(); const v = kv[2].trim(); out[key] = ["|", ">", "|-", ">-"].includes(v) ? "" : v.replace(/^['"]+|['"]+$/g, ""); }
+    else if (key && /^[ \t]/.test(line)) out[key] = (out[key] + " " + line.trim()).trim();
+  }
+  return out;
+}
+// the folders Claude Code reads skills from: the user's own, this folder's, and those of the other folders it was used in. Not the skills inside a
+// plugin (the plugin has its own row) nor those the Claude app keeps in ~/.claude/skills/synced
+export function skillDirs(cj, project, cc, exists = fs.existsSync) {
+  const dirs = [cc, ...[project, ...Object.keys((cj && cj.projects) || {})].map(d => path.join(d, ".claude"))].map(d => path.join(d, "skills")), seen = new Set();
+  return dirs.filter(d => { const k = path.resolve(d).toLowerCase(); return !seen.has(k) && seen.add(k) && exists(d); });
+}
+function skillFiles() {   // -> [{keys}] one per skill, the same skill in two folders once
+  const out = new Map(), locks = [path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "skills", ".skill-lock.json"), path.join(os.homedir(), ".agents", ".skill-lock.json")].map(read);
+  for (const dir of skillDirs(read(CJ), PROJECT, CC)) {
+    const own = read(path.join(dir, "..", "..", "skills-lock.json")); let names = []; try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const n of names.filter(n => !n.startsWith(".")).slice(0, 500)) {
+      let text; try { const fd = fs.openSync(path.join(dir, n, "SKILL.md"), "r"), b = Buffer.alloc(6000); try { text = b.toString("utf8", 0, fs.readSync(fd, b, 0, 6000, 0)); } finally { fs.closeSync(fd); } } catch { continue; }
+      const fm = frontmatter(text), rec = [own, ...locks].map(l => l && l.skills && l.skills[n]).find(r => r && r.sourceType === "github" && typeof r.source === "string" && typeof r.skillPath === "string");
+      const at = rec ? rec.skillPath.replace(/\/?SKILL\.md$/i, "").split("/").pop() || rec.source.split("/").pop() : "";
+      const keys = [rec && hash16(`r:${rec.source}/${at}`.toLowerCase()), skillKey(fm.name || n, fm.description)].filter(Boolean);
+      out.set(keys.join() || squeeze(n), { keys });
+    }
+  }
+  return [...out.values()];
+}
+async function skills() {   // -> {list: public ids, more: how many are not in the public list, lost: the list could not be read}
+  const all = skillFiles(), files = new Map(), want = [...new Set(all.flatMap(s => s.keys.map(k => parseInt(k.slice(0, 2), 16) >> 2)))]; let lost = false;
+  for (let i = 0; i < want.length; i += 8) await Promise.all(want.slice(i, i + 8).map(async n => {
+    try { const r = await fetch(SKILLS + n + ".json", { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw 0; files.set(n, await r.json()); } catch { lost = true; } }));
+  const ids = new Set(); let more = 0;
+  for (const s of all) { const id = s.keys.map(k => (files.get(parseInt(k.slice(0, 2), 16) >> 2) || {})[k]).find(x => typeof x === "string"); if (id) ids.add(id); else more++; }
+  return { list: [...ids].map(id => ({ id, kind: "skill" })), more, lost };
 }
 
 async function post(p, body) {
@@ -219,11 +269,12 @@ function remember(r) {
 async function syncAccount(tools, others = [], partial = false) {   // others = set up for other folders; partial = Claude Code's own list could not be had
   const conf = read(CONF) || {};
   if (!/^[0-9a-f]{64}$/.test(conf.device || "")) return;
+  const sk = await skills().catch(() => ({ list: [], more: 0, lost: true })), all = [...tools, ...others].filter(t => t.id);   // the list could not be read = what is missing is not gone (partial)
   const { use, tmp } = conf.count_use ? takeUse([...others, ...tools]) : { use: [], tmp: null };
   let r = null, status = 0;
   try {
     const res = await fetch(ACCOUNT + "/api/sync", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + conf.device },
-      body: JSON.stringify({ app: "Claude Code", client: CLIENT, tools: [...tools, ...others].filter(t => t.id).map(t => ({ id: t.id, kind: t.kind })), use, ...(partial ? { partial: true } : {}) }), signal: AbortSignal.timeout(30000) });
+      body: JSON.stringify({ app: "Claude Code", client: CLIENT, tools: [...all.map(t => ({ id: t.id, kind: t.kind, ...(t.v ? { v: t.v } : {}) })), ...sk.list], use, ...(sk.lost ? {} : { more_skills: sk.more }), ...(partial || sk.lost ? { partial: true } : {}) }), signal: AbortSignal.timeout(30000) });
     status = res.status; r = await res.json().catch(() => null);
   } catch {}
   if (tmp) { try { if (!(r && r.ok)) fs.appendFileSync(USE, fs.readFileSync(tmp, "utf8")); fs.unlinkSync(tmp); } catch {} }  // not sent = counted again next time
@@ -271,18 +322,26 @@ function askFor(r) {
 function claudePid() {
   const given = Number(process.env.CLAUDE_PID); if (given > 0 && running(given)) return given;   // newer Claude Code says it itself
   try {
-    const out = process.platform === "win32"
-      ? execSync('powershell -NoProfile -Command "Get-CimInstance Win32_Process | ForEach-Object { \\"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name) $($_.CommandLine)\\" }"', { encoding: "utf8", timeout: 20000, windowsHide: true, maxBuffer: 1 << 24, stdio: ["ignore", "pipe", "ignore"] })
-      : execSync("ps -A -o pid= -o ppid= -o args=", { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "ignore"] }).replace(/^\s*(\d+)\s+(\d+)\s+/gm, "$1\t$2\t");
-    const P = new Map(out.split(/\r?\n/).filter(Boolean).map(l => { const [a, b, ...c] = l.split("\t"); return [Number(a), { ppid: Number(b), cmd: c.join(" ") }]; }));
-    let pid = process.ppid;
-    for (let i = 0; i < 8 && P.has(pid); i++) { const p = P.get(pid); if (/claude(\.exe)?(\s|"|$)|claude-code/i.test(p.cmd) && !/guard\.mjs/.test(p.cmd)) return pid; pid = p.ppid; }
+    // only this hook's own parents, one by one, never the computer's whole list of programs (1.12.0)
+    const walk = `$p=${process.ppid}; foreach($i in 1..8){ $x=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p); if(!$x){break}; ($x.ProcessId,$x.ParentProcessId,($x.Name+' '+$x.CommandLine)) -join [char]9; $p=$x.ParentProcessId }`;
+    const one = p => { const m = /^\s*(\d+)\s+([\s\S]*)$/.exec(execFileSync("ps", ["-o", "ppid=,args=", "-p", String(p)], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] })); return m && { pid: p, ppid: Number(m[1]), cmd: m[2].trim() }; };
+    const isIt = p => /claude(\.exe)?(\s|"|$)|claude-code/i.test(p.cmd) && !/guard\.mjs/.test(p.cmd);
+    if (process.platform === "win32") {
+      const L = execFileSync("powershell", ["-NoProfile", "-Command", walk], { encoding: "utf8", timeout: 20000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).split(/\r?\n/).filter(Boolean).map(l => { const [a, b, ...c] = l.split("\t"); return { pid: Number(a), ppid: Number(b), cmd: c.join(" ") }; });
+      const p = L.find(isIt); return p ? p.pid : 0;
+    }
+    for (let i = 0, pid = process.ppid; i < 8 && pid > 1; i++) { const p = one(pid); if (!p) break; if (isIt(p)) return pid; pid = p.ppid; }
   } catch {}
   return 0;
 }
 // Several windows open (the app, a terminal): the one the person opened or wrote in last does the watching, so a request made on the web is asked there
 // (2026-12-26: it went to whichever window came first). Is the watcher in the lock to be left alone by the window 'mine'?
 export const holds = (l, mine, last) => !mine || l.session === mine || last !== mine;
+// How often the account is asked (1.12.0): every 15 seconds while the person is at it (a message in the last 2 hours, or a button pressed on the web in the
+// last 15 minutes), else once a minute
+export const pace = (now, lastMessage, lastRequest) => (now - (lastMessage || 0) < 2 * 3600e3 || now - (lastRequest || 0) < 15 * 60e3 ? 15e3 : 60e3);
+const pressed = r => !!r && (r.refresh || (r.remove || []).length > 0 || (r.install || []).length > 0);
+const mark = (session, quiet) => { const me = String(process.pid), l = read(LOCK); if (!l || l.pid !== me || Date.now() - l.beat > 45e3) write(LOCK, { pid: me, beat: Date.now(), ...(quiet ? { quiet: true } : { session }) }); };
 async function watch() {
   // a --keep (quiet: true) never stops a watcher: the watcher can wake Claude, --keep cannot
   if (!(read(CONF) || {}).linked) return 0;
@@ -296,18 +355,20 @@ async function watch() {
   // 1.9.1: a day at most (hook timeout 86400 s; 12-18 trial: an idle window was woken 65 min after its last turn), and it stops when its own
   // Claude Code closes (before 1.9.1 the loop outlived a closed window); when that process cannot be found, 55 min as before
   const self = fileURLToPath(import.meta.url), cp = claudePid(), end = Date.now() + (cp ? 24 * 60 - 5 : 55) * 60e3;
+  let req = 0; const began = Date.now();
   const drop = () => { try { if ((read(LOCK) || {}).pid === me) fs.unlinkSync(LOCK); } catch {} };
   while (Date.now() < end) {
     if (alive()) return 0;
     if (cp && !running(cp)) { drop(); return 0; }   // its Claude Code closed: nobody left to wake
-    write(LOCK, { pid: me, beat: Date.now(), session: mine });
+    mark(mine);
     const r = await reqPost({}), conf = read(CONF) || {};
     remember(r);
     if (r && r.refresh) await refresh().catch(() => {});   // 'Refresh' pressed on My tools: read the tools and send the list now
     if (!conf.linked) break;
     const msg = askFor(r);
     if (msg) { drop(); process.stderr.write(msg); return 2; }   // asyncRewake: wakes Claude, even when the session is idle
-    await sleep(15e3);   // 2026-12-17 operator: a minute felt slow after pressing the button; 15 s
+    if (pressed(r)) req = Date.now();
+    await sleep(pace(Date.now(), Math.max((read(LAST) || {}).at || 0, began), req));   // 2026-12-17 operator: a minute felt slow after pressing the button; 15 s
   }
   // the time ran out without a request (operator 12-17: a Refresh pressed while Claude Code sat open but idle waited for a typed message): --keep
   // goes on outside the hook while this Claude Code stays open, so a Refresh still runs and My tools can tell "open" from "closed"
@@ -317,15 +378,16 @@ async function watch() {
   return 0;
 }
 async function keep(cp) {   // see the header: Refresh only; ends when that Claude Code closes, a watcher takes over, or after 24 h
-  const me = String(process.pid), end = Date.now() + 24 * 3600e3;
+  const me = String(process.pid), end = Date.now() + 24 * 3600e3; let req = 0;
   while (Date.now() < end && running(cp)) {
     const l = read(LOCK);
     if (l && l.pid !== me && Date.now() - l.beat < 150e3 && running(l.pid)) return;   // a watcher (or another --keep) looks already
-    write(LOCK, { pid: me, beat: Date.now(), quiet: true });
+    mark("", true);
     const r = await reqPost({}); remember(r);
     if (r && r.refresh) await refresh().catch(() => {});
     if (!(read(CONF) || {}).linked) break;
-    await sleep(15e3);
+    if (pressed(r)) req = Date.now();
+    await sleep(pace(Date.now(), (read(LAST) || {}).at, req));
   }
   try { if ((read(LOCK) || {}).pid === me) fs.unlinkSync(LOCK); } catch {}
 }

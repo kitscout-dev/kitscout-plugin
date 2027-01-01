@@ -5,7 +5,7 @@ description: Connect this computer's Claude Code to the user's KitScout account,
 
 # Connect Claude Code to a KitScout account
 
-The KitScout plugin already reads which MCP servers and plugins are installed here (the stack guard, once a day). Connecting an account sends that same list of public names to the user's account, so their My tools page shows what is really installed.
+The KitScout plugin already reads which MCP servers and plugins are installed here (the stack guard, once a day). Connecting an account sends that same list of public names, and the installed skills that are in KitScout's index, to the user's account, so their My tools page shows what is really installed.
 
 ## Connect
 
@@ -18,7 +18,7 @@ The KitScout plugin already reads which MCP servers and plugins are installed he
 
 ## What is sent, if the user asks
 
-- Once a day: the public names of installed MCP servers and plugins (package names, server addresses without query strings, plugin names). The same names the stack guard already checks.
+- Once a day and when they press Sync my tools: the public names of installed MCP servers and plugins (package names, server addresses without query strings, plugin names), the version of each plugin, and the public ids of installed skills that are in KitScout's index. Skills are compared with the index on this computer: one that is not in it (self-made, private) is only counted, never named.
 - Only if the user turns on "Count tool use" in their account settings: how many times each of those tools was called per day. Names and counts only.
 - Never: keys, environment variables, arguments, results, file contents or conversation text.
 
